@@ -20,6 +20,14 @@ Apply database migrations:
 python manage.py migrate
 ```
 
+Seed predictable benchmark data (idempotent):
+
+```bash
+python manage.py seed_benchmark
+```
+
+See [benchmark/BENCHMARK.md](benchmark/BENCHMARK.md) for the seed dataset and planned failure scenarios.
+
 ## Run Locally
 
 Start the development server on port `8001` (avoiding BFL's default port `8000`):

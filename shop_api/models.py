@@ -120,6 +120,12 @@ class OrderItem(models.Model):
 
     class Meta:
         ordering = ['id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['order', 'product'],
+                name='unique_order_item_product',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.quantity} x {self.product.sku} (Order #{self.order_id})'
