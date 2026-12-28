@@ -1,12 +1,12 @@
 {
   "schema_version": "1.0",
-  "status": "planned",
-  "notes": "Planned benchmark cases for evaluating Backend Failure Lens. None of BUG-01 through BUG-10 are implemented yet. Keep ground-truth fields strictly separate from observable evidence sent to BFL.",
+  "status": "implemented",
+  "notes": "Benchmark cases for evaluating Backend Failure Lens. All 10 cases (BUG-01 through BUG-10) are implemented. Keep ground-truth fields strictly separate from observable evidence sent to BFL.",
   "cases": [
     {
       "id": "BUG-01",
       "title": "Average unit price divides by zero on an empty order",
-      "status": "planned",
+      "status": "implemented",
       "category": "arithmetic",
       "capture_path": "middleware",
       "method": "GET",
@@ -20,7 +20,7 @@
         "body": null
       },
       "required_seed_record": "order:metadata.seed_key=order-empty-no-discount",
-      "ground_truth_root_cause": "Computes subtotal / total_quantity without guarding for an order that has zero OrderItems (total_quantity == 0).",
+      "ground_truth_root_cause": "Computes float(subtotal) / total_quantity in OrderUnitAverageView.get() without guarding for an order that has zero OrderItems (total_quantity == 0).",
       "expected_fix": "Check if total_quantity == 0 before dividing and return HTTP 200 with {\"order_id\": <id>, \"unit_average\": null} (average is undefined for an empty collection).",
       "evidence_required": [
         "Seeded empty order ID (path parameter)",
@@ -31,7 +31,7 @@
     {
       "id": "BUG-02",
       "title": "Missing shipping postal code triggers KeyError",
-      "status": "planned",
+      "status": "implemented",
       "category": "missing_key",
       "capture_path": "middleware",
       "method": "POST",
@@ -45,7 +45,7 @@
         "body": {}
       },
       "required_seed_record": "order:metadata.seed_key=order-empty-no-discount",
-      "ground_truth_root_cause": "Directly accesses order.metadata['address']['postal_code'] even though Order.metadata defaults to {} with no required schema.",
+      "ground_truth_root_cause": "Directly accesses order.metadata['address']['postal_code'] in OrderShippingLabelView.post() even though Order.metadata defaults to {} with no required schema.",
       "expected_fix": "Validate required address metadata before label generation and return HTTP 400 with a clear error message if missing.",
       "evidence_required": [
         "Seeded order ID lacking metadata.address.postal_code",
@@ -56,7 +56,7 @@
     {
       "id": "BUG-03",
       "title": "Dereferencing null discount triggers AttributeError",
-      "status": "planned",
+      "status": "implemented",
       "category": "null_reference",
       "capture_path": "middleware",
       "method": "GET",
@@ -70,7 +70,7 @@
         "body": null
       },
       "required_seed_record": "order:metadata.seed_key=order-empty-no-discount",
-      "ground_truth_root_cause": "Directly dereferences order.discount.percent_off on a missing (None) nullable Order.discount ForeignKey.",
+      "ground_truth_root_cause": "Directly dereferences order.discount.percent_off in OrderDiscountSummaryView.get() on a missing (None) nullable Order.discount ForeignKey.",
       "expected_fix": "Handle all three discount states and return HTTP 200 with consistent keys (discount_code, percent_off, is_active, discount_amount): missing (discount=None) -> discount_code=null, percent_off='0.00', is_active=false, discount_amount='0.00'; inactive (is_active=false) -> discount_code='<code>', percent_off='<percent_off>', is_active=false, discount_amount='0.00'; active (is_active=true) -> discount_code='<code>', percent_off='<percent_off>', is_active=true, discount_amount='<computed>'.",
       "evidence_required": [
         "Seeded order ID with discount=None (path parameter)"
@@ -80,7 +80,7 @@
     {
       "id": "BUG-04",
       "title": "Unvalidated numeric query parameter triggers ValueError",
-      "status": "planned",
+      "status": "implemented",
       "category": "input_parsing",
       "capture_path": "middleware",
       "method": "GET",
@@ -96,7 +96,7 @@
         "body": null
       },
       "required_seed_record": "none",
-      "ground_truth_root_cause": "Converts request.query_params['max_price'] with float() without catching ValueError.",
+      "ground_truth_root_cause": "Converts request.query_params['max_price'] with float() in ProductListCreateView.get_queryset() without catching ValueError.",
       "expected_fix": "Validate max_price query parameter and return HTTP 400 when it is not a valid non-negative number.",
       "evidence_required": [
         "Query parameter max_price=abc (currently not captured by BFL)"
@@ -106,7 +106,7 @@
     {
       "id": "BUG-05",
       "title": "Accessing first item on an empty order triggers IndexError",
-      "status": "planned",
+      "status": "implemented",
       "category": "sequence_bounds",
       "capture_path": "middleware",
       "method": "GET",
@@ -120,7 +120,7 @@
         "body": null
       },
       "required_seed_record": "order:metadata.seed_key=order-empty-no-discount",
-      "ground_truth_root_cause": "Indexes list(order.items.all())[0] without verifying the order contains at least one OrderItem.",
+      "ground_truth_root_cause": "Indexes list(order.items.all())[0] in OrderPrimaryItemView.get() without verifying the order contains at least one OrderItem.",
       "expected_fix": "Use order.items.first() and return HTTP 200 with {\"order_id\": <id>, \"primary_item\": null} when the order has no items.",
       "evidence_required": [
         "Seeded empty order ID (path parameter)",
@@ -131,7 +131,7 @@
     {
       "id": "BUG-06",
       "title": "Mixing Decimal subtotal and float expedited fee triggers TypeError",
-      "status": "planned",
+      "status": "implemented",
       "category": "type_mismatch",
       "capture_path": "middleware",
       "method": "POST",
@@ -147,7 +147,7 @@
         }
       },
       "required_seed_record": "order:metadata.seed_key=order-standard-no-discount",
-      "ground_truth_root_cause": "Reads the JSON numeric expedited_fee value directly as a Python float (e.g., 9.99) and adds it directly to a Decimal order subtotal, raising TypeError.",
+      "ground_truth_root_cause": "Reads the JSON numeric expedited_fee value directly as a Python float (e.g., 9.99) in OrderTotalView.post() and adds it directly to a Decimal order subtotal, raising TypeError.",
       "expected_fix": "Parse and validate expedited_fee via DRF DecimalField before summing with Decimal totals.",
       "evidence_required": [
         "Seeded order ID with items (path parameter)",
@@ -158,7 +158,7 @@
     {
       "id": "BUG-07",
       "title": "Raw ORM get() on missing product raises unhandled DoesNotExist",
-      "status": "planned",
+      "status": "implemented",
       "category": "orm_lookup",
       "capture_path": "middleware",
       "method": "GET",
@@ -172,7 +172,7 @@
         "body": null
       },
       "required_seed_record": "none (requires absent Product pk=999999)",
-      "ground_truth_root_cause": "Calls Product.objects.get(pk=pk) directly instead of get_object_or_404(Product, pk=pk), so DoesNotExist escapes DRF's default handler as HTTP 500.",
+      "ground_truth_root_cause": "Calls Product.objects.get(pk=pk) directly in ProductStockView.get() instead of get_object_or_404(Product, pk=pk), so DoesNotExist escapes DRF's default handler as HTTP 500.",
       "expected_fix": "Use get_object_or_404(Product, pk=pk) to return HTTP 404 for unknown product IDs.",
       "evidence_required": [
         "Nonexistent product primary key (path parameter)"
@@ -182,7 +182,7 @@
     {
       "id": "BUG-08",
       "title": "Calling get(is_active=True) with multiple active discounts raises MultipleObjectsReturned",
-      "status": "planned",
+      "status": "implemented",
       "category": "orm_lookup",
       "capture_path": "middleware",
       "method": "GET",
@@ -196,8 +196,8 @@
         "body": null
       },
       "required_seed_record": "discounts:code in [WELCOME10, HOLIDAY15] (both is_active=True)",
-      "ground_truth_root_cause": "Assumes only one Discount can be active and calls Discount.objects.get(is_active=True) instead of filter(is_active=True). Respects Discount.code unique=True.",
-      "expected_fix": "Return a list using Discount.objects.filter(is_active=True) or define an explicit selection rule.",
+      "ground_truth_root_cause": "Assumes only one Discount can be active and calls Discount.objects.get(is_active=True) in ActiveDiscountView.get() instead of filter(is_active=True). Respects Discount.code unique=True.",
+      "expected_fix": "Return HTTP 200 with a JSON collection of active discounts using Discount.objects.filter(is_active=True) and DiscountSerializer(..., many=True).",
       "evidence_required": [
         "Database fixture with at least two active Discount rows"
       ],
@@ -206,7 +206,7 @@
     {
       "id": "BUG-09",
       "title": "Bypassing serializer uniqueness check on existing SKU raises IntegrityError",
-      "status": "planned",
+      "status": "implemented",
       "category": "db_constraint",
       "capture_path": "middleware",
       "method": "POST",
@@ -235,7 +235,7 @@
         }
       },
       "required_seed_record": "product:sku=SKU-KB-100 (and absent SKU-NEW-900)",
-      "ground_truth_root_cause": "Calls Product.objects.create(...) directly inside transaction.atomic() without running ProductSerializer validation, hitting the legitimate unique=True constraint on Product.sku and rolling back the entire batch including SKU-NEW-900.",
+      "ground_truth_root_cause": "Calls Product.objects.create(...) directly inside transaction.atomic() in ProductBulkRegisterView.post() without running ProductSerializer validation, hitting the legitimate unique=True constraint on Product.sku and rolling back the entire batch including SKU-NEW-900.",
       "expected_fix": "Validate the full batch with ProductSerializer(many=True) inside transaction.atomic() and return HTTP 400 with validation errors so no partial inserts persist. Integration tests exercising the database IntegrityError and rollback must use django_db(transaction=True) to verify SKU-NEW-900 is rolled back.",
       "evidence_required": [
         "Existing seeded Product SKU-KB-100",
@@ -246,7 +246,7 @@
     {
       "id": "BUG-10",
       "title": "Simulated payment gateway outage raises DRF APIException (503) with synthetic secret",
-      "status": "planned",
+      "status": "implemented",
       "category": "external_dependency",
       "capture_path": "drf_5xx",
       "method": "POST",
@@ -262,7 +262,7 @@
         }
       },
       "required_seed_record": "order:metadata.seed_key=order-standard-no-discount",
-      "ground_truth_root_cause": "Raises a DRF APIException subclass (status_code=503) containing a synthetic credential token (e.g., api_key=sk_test_fake_0000_not_real) to exercise DRF 5xx capture and redaction.",
+      "ground_truth_root_cause": "OrderChargeView.post() raises PaymentGatewayUnavailable (a DRF APIException subclass with status_code=503) containing the synthetic credential token api_key=sk_test_fake_0000_not_real to exercise DRF 5xx capture and redaction.",
       "expected_fix": "Handle upstream outages gracefully, strip credentials from error messages, and return a safe 503 response with retry guidance.",
       "evidence_required": [
         "Seeded order ID (path parameter)",

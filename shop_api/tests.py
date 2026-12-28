@@ -10,6 +10,7 @@ from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
 from django.urls import reverse
 from rest_framework.test import APIClient
+from rest_framework.views import exception_handler as drf_default_exception_handler
 
 from .models import Customer, Discount, Order, OrderItem, Product
 from .serializers import (
@@ -381,7 +382,9 @@ def test_seed_benchmark_supports_documented_future_scenarios():
     assert {case['id'] for case in payload['cases']} == {
         f'BUG-{i:02d}' for i in range(1, 11)
     }
-    assert all(case['status'] == 'planned' for case in payload['cases'])
+    assert {case['id']: case['status'] for case in payload['cases']} == {
+        f'BUG-{i:02d}': 'implemented' for i in range(1, 11)
+    }
     fake_secret_cases = [
         case['id'] for case in payload['cases'] if case['contains_fake_secret']
     ]
@@ -486,3 +489,335 @@ def test_bug_09_payload_rolls_back_entire_batch_on_duplicate_sku():
     assert not Product.objects.filter(sku=first_sku).exists()
     assert Product.objects.filter(sku=duplicate_sku).count() == 1
     assert Product.objects.count() == 4
+
+
+@pytest.mark.django_db(transaction=True)
+def test_bug_09_bulk_register_endpoint_rolls_back_batch_on_duplicate_sku(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+
+    cases_path = Path(__file__).resolve().parent.parent / 'benchmark' / 'cases.json'
+    payload = json.loads(cases_path.read_text(encoding='utf-8'))
+    bug_09 = next(case for case in payload['cases'] if case['id'] == 'BUG-09')
+    request_body = bug_09['reproduction_request']['body']
+
+    with pytest.raises(IntegrityError):
+        api_client.post(
+            reverse('product-bulk-register'),
+            request_body,
+            format='json',
+        )
+
+    assert not Product.objects.filter(sku='SKU-NEW-900').exists()
+    keyboard = Product.objects.get(sku='SKU-KB-100')
+    assert keyboard.name == 'Mechanical Keyboard'
+    assert keyboard.unit_price == Decimal('120.00')
+    assert keyboard.stock_quantity == 15
+    assert Product.objects.count() == 4
+
+
+@pytest.mark.django_db
+def test_bug_09_bulk_register_creates_valid_batch(api_client):
+    response = api_client.post(
+        reverse('product-bulk-register'),
+        {
+            'products': [
+                {
+                    'sku': 'SKU-NEW-901',
+                    'name': 'HDMI Cable',
+                    'unit_price': '14.50',
+                    'stock_quantity': 20,
+                },
+                {
+                    'sku': 'SKU-NEW-902',
+                    'name': 'Laptop Stand',
+                    'unit_price': '45.00',
+                    'stock_quantity': 12,
+                },
+            ]
+        },
+        format='json',
+    )
+    assert response.status_code == 201
+    assert [row['sku'] for row in response.data] == ['SKU-NEW-901', 'SKU-NEW-902']
+    assert Product.objects.filter(sku__in=['SKU-NEW-901', 'SKU-NEW-902']).count() == 2
+
+
+@pytest.mark.django_db
+def test_bug_10_charge_returns_503_and_exposes_fake_secret_to_drf_handler(
+    api_client, settings
+):
+    call_command('seed_benchmark', stdout=StringIO())
+    standard_order = Order.objects.get(
+        metadata__seed_key='order-standard-no-discount'
+    )
+    captured = []
+
+    def recording_handler(exc, context):
+        captured.append(exc)
+        return drf_default_exception_handler(exc, context)
+
+    settings.REST_FRAMEWORK = {
+        **settings.REST_FRAMEWORK,
+        'EXCEPTION_HANDLER': recording_handler,
+    }
+
+    response = api_client.post(
+        reverse('order-charge', args=[standard_order.id]),
+        {'simulate_outage': True},
+        format='json',
+    )
+
+    assert response.status_code == 503
+    assert 'api_key=sk_test_fake_0000_not_real' in str(response.data['detail'])
+    assert len(captured) == 1
+    assert type(captured[0]).__name__ == 'PaymentGatewayUnavailable'
+    assert captured[0].status_code == 503
+    assert 'api_key=sk_test_fake_0000_not_real' in str(captured[0])
+
+
+@pytest.mark.django_db
+def test_bug_10_charge_succeeds_without_simulated_outage(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    standard_order = Order.objects.get(
+        metadata__seed_key='order-standard-no-discount'
+    )
+
+    response = api_client.post(
+        reverse('order-charge', args=[standard_order.id]),
+        {'simulate_outage': False},
+        format='json',
+    )
+    assert response.status_code == 200
+    assert response.data == {
+        'order_id': standard_order.id,
+        'status': 'charged',
+    }
+
+
+@pytest.mark.django_db
+def test_bug_01_unit_average_raises_zero_division_on_empty_order(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    empty_order = Order.objects.get(metadata__seed_key='order-empty-no-discount')
+
+    with pytest.raises(ZeroDivisionError):
+        api_client.get(reverse('order-unit-average', args=[empty_order.id]))
+
+
+@pytest.mark.django_db
+def test_bug_01_unit_average_returns_average_for_non_empty_order(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    normal_order = Order.objects.get(metadata__seed_key='order-normal-discounted')
+
+    response = api_client.get(reverse('order-unit-average', args=[normal_order.id]))
+    assert response.status_code == 200
+    assert response.data == {
+        'order_id': normal_order.id,
+        'unit_average': '96.66',
+    }
+
+
+@pytest.mark.django_db
+def test_bug_02_shipping_label_raises_key_error_without_address(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    empty_order = Order.objects.get(metadata__seed_key='order-empty-no-discount')
+
+    with pytest.raises(KeyError, match='address'):
+        api_client.post(
+            reverse('order-shipping-label', args=[empty_order.id]),
+            {},
+            format='json',
+        )
+
+
+@pytest.mark.django_db
+def test_bug_02_shipping_label_returns_label_for_order_with_address(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    normal_order = Order.objects.get(metadata__seed_key='order-normal-discounted')
+
+    response = api_client.post(
+        reverse('order-shipping-label', args=[normal_order.id]),
+        {},
+        format='json',
+    )
+    assert response.status_code == 200
+    assert response.data == {
+        'order_id': normal_order.id,
+        'recipient': 'Ada Lovelace',
+        'city': 'London',
+        'postal_code': 'SW1A 1AA',
+    }
+
+
+@pytest.mark.django_db
+def test_bug_03_discount_summary_raises_attribute_error_without_discount(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    empty_order = Order.objects.get(metadata__seed_key='order-empty-no-discount')
+
+    with pytest.raises(AttributeError):
+        api_client.get(reverse('order-discount-summary', args=[empty_order.id]))
+
+
+@pytest.mark.django_db
+def test_bug_03_discount_summary_handles_active_and_inactive_discounts(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    normal_order = Order.objects.get(metadata__seed_key='order-normal-discounted')
+
+    active_resp = api_client.get(
+        reverse('order-discount-summary', args=[normal_order.id])
+    )
+    assert active_resp.status_code == 200
+    assert active_resp.data == {
+        'discount_code': 'WELCOME10',
+        'percent_off': '10.00',
+        'is_active': True,
+        'discount_amount': '29.00',
+    }
+
+    expired = Discount.objects.get(code='EXPIRED20')
+    normal_order.discount = expired
+    normal_order.save()
+
+    inactive_resp = api_client.get(
+        reverse('order-discount-summary', args=[normal_order.id])
+    )
+    assert inactive_resp.status_code == 200
+    assert inactive_resp.data == {
+        'discount_code': 'EXPIRED20',
+        'percent_off': '20.00',
+        'is_active': False,
+        'discount_amount': '0.00',
+    }
+
+
+@pytest.mark.django_db
+def test_bug_04_products_max_price_raises_value_error_on_invalid_input(api_client):
+    with pytest.raises(ValueError):
+        api_client.get(reverse('product-list-create'), {'max_price': 'abc'})
+
+
+@pytest.mark.django_db
+def test_bug_04_products_max_price_filters_valid_prices(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+
+    response = api_client.get(reverse('product-list-create'), {'max_price': '100'})
+    assert response.status_code == 200
+    assert [row['sku'] for row in response.data] == ['SKU-HUB-200', 'SKU-MSE-300']
+
+
+@pytest.mark.django_db
+def test_bug_05_primary_item_raises_index_error_on_empty_order(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    empty_order = Order.objects.get(metadata__seed_key='order-empty-no-discount')
+
+    with pytest.raises(IndexError):
+        api_client.get(reverse('order-primary-item', args=[empty_order.id]))
+
+
+@pytest.mark.django_db
+def test_bug_05_primary_item_returns_first_item_for_non_empty_order(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    normal_order = Order.objects.get(metadata__seed_key='order-normal-discounted')
+
+    response = api_client.get(reverse('order-primary-item', args=[normal_order.id]))
+    assert response.status_code == 200
+    assert response.data['order_id'] == normal_order.id
+    assert response.data['primary_item']['product_sku'] == 'SKU-KB-100'
+    assert response.data['primary_item']['quantity'] == 2
+    assert response.data['primary_item']['line_total'] == '240.00'
+
+
+@pytest.mark.django_db
+def test_bug_06_order_total_raises_type_error_for_float_expedited_fee(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    standard_order = Order.objects.get(
+        metadata__seed_key='order-standard-no-discount'
+    )
+
+    with pytest.raises(TypeError):
+        api_client.post(
+            reverse('order-total', args=[standard_order.id]),
+            {'expedited_fee': 9.99},
+            format='json',
+        )
+
+
+@pytest.mark.django_db
+def test_bug_06_order_total_calculates_normal_expected_totals(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    standard_order = Order.objects.get(
+        metadata__seed_key='order-standard-no-discount'
+    )
+
+    default_resp = api_client.post(
+        reverse('order-total', args=[standard_order.id]),
+        {},
+        format='json',
+    )
+    assert default_resp.status_code == 200
+    assert default_resp.data == {
+        'order_id': standard_order.id,
+        'subtotal': '349.00',
+        'expedited_fee': '0.00',
+        'total': '349.00',
+    }
+
+    int_fee_resp = api_client.post(
+        reverse('order-total', args=[standard_order.id]),
+        {'expedited_fee': 10},
+        format='json',
+    )
+    assert int_fee_resp.status_code == 200
+    assert int_fee_resp.data == {
+        'order_id': standard_order.id,
+        'subtotal': '349.00',
+        'expedited_fee': '10.00',
+        'total': '359.00',
+    }
+
+
+@pytest.mark.django_db
+def test_bug_07_product_stock_raises_does_not_exist_for_missing_product(api_client):
+    with pytest.raises(Product.DoesNotExist):
+        api_client.get(reverse('product-stock', args=[999999]))
+
+
+@pytest.mark.django_db
+def test_bug_07_product_stock_returns_stock_for_existing_product(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+    keyboard = Product.objects.get(sku='SKU-KB-100')
+
+    response = api_client.get(reverse('product-stock', args=[keyboard.id]))
+    assert response.status_code == 200
+    assert response.data == {
+        'product_id': keyboard.id,
+        'sku': 'SKU-KB-100',
+        'stock_quantity': 15,
+    }
+
+
+@pytest.mark.django_db
+def test_bug_08_active_discount_raises_multiple_objects_returned(api_client):
+    call_command('seed_benchmark', stdout=StringIO())
+
+    with pytest.raises(Discount.MultipleObjectsReturned):
+        api_client.get(reverse('discount-active'))
+
+
+@pytest.mark.django_db
+def test_bug_08_active_discount_returns_single_active_discount(api_client):
+    Discount.objects.create(
+        code='SOLO10',
+        percent_off=Decimal('10.00'),
+        is_active=True,
+    )
+    Discount.objects.create(
+        code='OLD20',
+        percent_off=Decimal('20.00'),
+        is_active=False,
+    )
+
+    response = api_client.get(reverse('discount-active'))
+    assert response.status_code == 200
+    assert response.data['code'] == 'SOLO10'
+    assert response.data['percent_off'] == '10.00'
+    assert response.data['is_active'] is True

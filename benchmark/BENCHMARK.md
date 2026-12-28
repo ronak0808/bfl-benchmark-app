@@ -1,6 +1,6 @@
 # BFL Benchmark Specification
 
-> **Status:** Seed data (`seed_benchmark`) and benchmark ground-truth documentation are **implemented**. All 10 failure scenarios (`BUG-01` through `BUG-10`) are **planned** and have **not** been implemented in `shop_api` yet.
+> **Status:** Seed data (`seed_benchmark`), benchmark ground-truth documentation, and all 10 intentional benchmark failure scenarios (**`BUG-01` through `BUG-10`**) are **implemented** in `shop_api`. BFL integration, reporting hooks, SDK, and AI features remain **out of scope / not implemented**.
 
 ## Purpose and Scope
 
@@ -9,11 +9,10 @@
 Its goals are to:
 - Provide realistic orders-and-inventory domain models and working API endpoints.
 - Seed predictable normal and edge-case database records without violating model constraints.
-- Define a small catalog of 10 planned, reproducible backend failure scenarios (`BUG-01`–`BUG-10`) plus 3 negative controls (`CTRL-01`–`CTRL-03`).
+- Define a small catalog of 10 implemented, reproducible backend failure scenarios (`BUG-01`–`BUG-10`) plus 3 negative controls (`CTRL-01`–`CTRL-03`).
 - Maintain written ground truth so future BFL incident capture, redaction, AI investigation, and regression-test draft generation can be evaluated objectively.
 
 Out of scope for this milestone:
-- Implementing any intentional bug endpoints.
 - Sending telemetry or connecting to BFL's database/API.
 - Adding Gemini/AI dependencies or multi-tenancy/auth complexity.
 
@@ -27,6 +26,17 @@ Out of scope for this milestone:
   - `GET /api/products/<int:pk>/` — retrieve a product
   - `GET /api/orders/` — list orders (summary with `customer_name`, `discount_code`, `item_count`, `total`)
   - `GET /api/orders/<int:pk>/` — retrieve full order detail (nested `customer`, `discount`, `items`, `metadata`, `subtotal`, `discount_amount`, `total`)
+- **Implemented benchmark bug endpoints:**
+  - `GET /api/orders/<int:pk>/unit-average/` — `BUG-01` (intentional `ZeroDivisionError` when order has zero items)
+  - `POST /api/orders/<int:pk>/shipping-label/` — `BUG-02` (intentional `KeyError` when `metadata.address.postal_code` is missing)
+  - `GET /api/orders/<int:pk>/discount-summary/` — `BUG-03` (intentional `AttributeError` when `order.discount` is `None`)
+  - `GET /api/products/?max_price=abc` — `BUG-04` (intentional `ValueError` from unvalidated `float()`)
+  - `GET /api/orders/<int:pk>/primary-item/` — `BUG-05` (intentional `IndexError` when order has zero items)
+  - `POST /api/orders/<int:pk>/total/` — `BUG-06` (intentional `TypeError` adding JSON `float` to `Decimal` subtotal)
+  - `GET /api/products/<int:pk>/stock/` — `BUG-07` (intentional unhandled `Product.DoesNotExist` on missing PK)
+  - `GET /api/discounts/active/` — `BUG-08` (intentional `Discount.MultipleObjectsReturned` with multiple active discounts)
+  - `POST /api/products/bulk-register/` — `BUG-09` (intentional `IntegrityError` inside `transaction.atomic()` on duplicate SKU)
+  - `POST /api/orders/<int:pk>/charge/` — `BUG-10` (intentional DRF `PaymentGatewayUnavailable` `503` containing synthetic fake secret)
 
 ## Seed Data & Reset Procedure
 
@@ -68,22 +78,79 @@ python manage.py migrate
 python manage.py seed_benchmark
 ```
 
-## Planned Failure Scenarios (`benchmark/cases.json`)
+## Benchmark Failure Scenarios (`benchmark/cases.json`)
 
-All scenarios below are **planned** and intentionally preserve every existing database and validator constraint.
+All 10 scenarios below are **implemented** and intentionally preserve every existing database and validator constraint.
 
-| ID | Exception / Status | Method & Planned Route | Capture Path | Required Seed Record | Fake Secret |
-| --- | --- | --- | --- | --- | --- |
-| `BUG-01` | `ZeroDivisionError` (`500`) | `GET /api/orders/<empty_order_id>/unit-average/` | Middleware | `order-empty-no-discount` | No |
-| `BUG-02` | `KeyError` (`500`) | `POST /api/orders/<empty_order_id>/shipping-label/` | Middleware | `order-empty-no-discount` | No |
-| `BUG-03` | `AttributeError` (`500`) | `GET /api/orders/<empty_order_id>/discount-summary/` | Middleware | `order-empty-no-discount` | No |
-| `BUG-04` | `ValueError` (`500`) | `GET /api/products/?max_price=abc` | Middleware | Any (no specific row needed) | No |
-| `BUG-05` | `IndexError` (`500`) | `GET /api/orders/<empty_order_id>/primary-item/` | Middleware | `order-empty-no-discount` | No |
-| `BUG-06` | `TypeError` (`500`) | `POST /api/orders/<standard_order_id>/total/` | Middleware | `order-standard-no-discount` | No |
-| `BUG-07` | `Product.DoesNotExist` (`500`) | `GET /api/products/999999/stock/` | Middleware | Nonexistent product ID `999999` | No |
-| `BUG-08` | `Discount.MultipleObjectsReturned` (`500`) | `GET /api/discounts/active/` | Middleware | `WELCOME10` & `HOLIDAY15` (both active) | No |
-| `BUG-09` | `IntegrityError` (`500`) | `POST /api/products/bulk-register/` | Middleware | `SKU-KB-100` (already exists) | No |
-| `BUG-10` | `APIException` (`503`) | `POST /api/orders/<standard_order_id>/charge/` | DRF `5xx` handler | `order-standard-no-discount` | Yes (synthetic) |
+| ID | Status | Exception / Status | Method & Route | Capture Path | Required Seed Record | Fake Secret |
+| --- | --- | --- | --- | --- | --- | --- |
+| `BUG-01` | Implemented | `ZeroDivisionError` (`500`) | `GET /api/orders/<empty_order_id>/unit-average/` | Middleware | `order-empty-no-discount` | No |
+| `BUG-02` | Implemented | `KeyError` (`500`) | `POST /api/orders/<empty_order_id>/shipping-label/` | Middleware | `order-empty-no-discount` | No |
+| `BUG-03` | Implemented | `AttributeError` (`500`) | `GET /api/orders/<empty_order_id>/discount-summary/` | Middleware | `order-empty-no-discount` | No |
+| `BUG-04` | Implemented | `ValueError` (`500`) | `GET /api/products/?max_price=abc` | Middleware | Any (no specific row needed) | No |
+| `BUG-05` | Implemented | `IndexError` (`500`) | `GET /api/orders/<empty_order_id>/primary-item/` | Middleware | `order-empty-no-discount` | No |
+| `BUG-06` | Implemented | `TypeError` (`500`) | `POST /api/orders/<standard_order_id>/total/` | Middleware | `order-standard-no-discount` | No |
+| `BUG-07` | Implemented | `Product.DoesNotExist` (`500`) | `GET /api/products/999999/stock/` | Middleware | Nonexistent product ID `999999` | No |
+| `BUG-08` | Implemented | `Discount.MultipleObjectsReturned` (`500`) | `GET /api/discounts/active/` | Middleware | `WELCOME10` & `HOLIDAY15` (both active) | No |
+| `BUG-09` | Implemented | `IntegrityError` (`500`) | `POST /api/products/bulk-register/` | Middleware | `SKU-KB-100` (already exists) | No |
+| `BUG-10` | Implemented | `APIException` (`503`) | `POST /api/orders/<standard_order_id>/charge/` | DRF `5xx` handler | `order-standard-no-discount` | Yes (synthetic) |
+
+### Reproducing Implemented Bugs
+
+- **`BUG-01` (`ZeroDivisionError`):**
+  1. Run `python manage.py seed_benchmark`.
+  2. Start the server with `python manage.py runserver 8001`.
+  3. Find the seeded empty order ID (`metadata.seed_key = "order-empty-no-discount"`, e.g. via `GET /api/orders/` where `item_count` is `0`).
+  4. Request `GET http://127.0.0.1:8001/api/orders/<empty_order_id>/unit-average/`.
+  5. Observe HTTP `500` caused by `ZeroDivisionError` (`float(subtotal) / total_quantity` with `total_quantity == 0`).
+  6. Sanity check: requesting the same endpoint for `order-normal-discounted` (`2 × 120.00 + 1 × 49.99`, quantity `3`) returns HTTP `200` with `{"order_id": <id>, "unit_average": "96.66"}`.
+- **`BUG-02` (`KeyError`):**
+  1. Run `python manage.py seed_benchmark`.
+  2. Start the server with `python manage.py runserver 8001`.
+  3. Find the seeded empty order ID (`metadata.seed_key = "order-empty-no-discount"`, lacking `metadata.address`).
+  4. Send `POST http://127.0.0.1:8001/api/orders/<empty_order_id>/shipping-label/` with body `{}`.
+  5. Observe HTTP `500` caused by `KeyError: 'address'` when `OrderShippingLabelView.post()` accesses `order.metadata['address']['postal_code']`.
+  6. Sanity check: posting to the same endpoint for `order-normal-discounted` returns HTTP `200` with `{"order_id": <id>, "recipient": "Ada Lovelace", "city": "London", "postal_code": "SW1A 1AA"}`.
+- **`BUG-03` (`AttributeError`):**
+  1. Run `python manage.py seed_benchmark` and start the server on port `8001`.
+  2. Request `GET http://127.0.0.1:8001/api/orders/<empty_order_id>/discount-summary/` (`order-empty-no-discount`, `discount=None`).
+  3. Observe HTTP `500` caused by `AttributeError` when `OrderDiscountSummaryView.get()` accesses `order.discount.percent_off`.
+  4. Sanity check: requesting `order-normal-discounted` (`WELCOME10`, active, subtotal `289.99`) returns HTTP `200` with `{"discount_code": "WELCOME10", "percent_off": "10.00", "is_active": true, "discount_amount": "29.00"}`.
+- **`BUG-04` (`ValueError`):**
+  1. Start the server on port `8001`.
+  2. Request `GET http://127.0.0.1:8001/api/products/?max_price=abc`.
+  3. Observe HTTP `500` caused by `ValueError` from `float(max_price)` in `ProductListCreateView.get_queryset()`.
+  4. Sanity check: `GET /api/products/?max_price=100` returns HTTP `200` with only products priced at or below `100.00`.
+- **`BUG-05` (`IndexError`):**
+  1. Run `python manage.py seed_benchmark` and start the server on port `8001`.
+  2. Request `GET http://127.0.0.1:8001/api/orders/<empty_order_id>/primary-item/` (`order-empty-no-discount`, zero items).
+  3. Observe HTTP `500` caused by `IndexError` when `OrderPrimaryItemView.get()` evaluates `list(order.items.all())[0]`.
+  4. Sanity check: requesting `order-normal-discounted` returns HTTP `200` with `{"order_id": <id>, "primary_item": {...}}` (`SKU-KB-100`).
+- **`BUG-06` (`TypeError`):**
+  1. Run `python manage.py seed_benchmark` and start the server on port `8001`.
+  2. Send `POST http://127.0.0.1:8001/api/orders/<standard_order_id>/total/` with JSON body `{"expedited_fee": 9.99}`.
+  3. Observe HTTP `500` caused by `TypeError` when `OrderTotalView.post()` adds the JSON `float` directly to the `Decimal` subtotal.
+  4. Sanity check: sending `{}` or `{"expedited_fee": 10}` returns HTTP `200` with `{"order_id": <id>, "subtotal": "349.00", "expedited_fee": "10.00", "total": "359.00"}`.
+- **`BUG-07` (`Product.DoesNotExist`):**
+  1. Start the server on port `8001`.
+  2. Request `GET http://127.0.0.1:8001/api/products/999999/stock/`.
+  3. Observe HTTP `500` caused by unhandled `Product.DoesNotExist` from `Product.objects.get(pk=pk)` in `ProductStockView.get()`.
+  4. Sanity check: requesting an existing product ID (e.g., `SKU-KB-100`) returns HTTP `200` with `{"product_id": <id>, "sku": "SKU-KB-100", "stock_quantity": 15}`.
+- **`BUG-08` (`Discount.MultipleObjectsReturned`):**
+  1. Run `python manage.py seed_benchmark` (seeds both `WELCOME10` and `HOLIDAY15` as active) and start the server on port `8001`.
+  2. Request `GET http://127.0.0.1:8001/api/discounts/active/`.
+  3. Observe HTTP `500` caused by `Discount.MultipleObjectsReturned` from `Discount.objects.get(is_active=True)` in `ActiveDiscountView.get()`.
+  4. Expected fixed behavior: return HTTP `200` with a JSON list of all active discounts via `Discount.objects.filter(is_active=True)` (serialized with `DiscountSerializer(..., many=True)`).
+- **`BUG-09` (`IntegrityError` with atomic rollback):**
+  1. Run `python manage.py seed_benchmark` (`SKU-KB-100` exists, `SKU-NEW-900` does not).
+  2. Send `POST http://127.0.0.1:8001/api/products/bulk-register/` with the two-item batch from `benchmark/cases.json` (`SKU-NEW-900` followed by duplicate `SKU-KB-100`).
+  3. Observe HTTP `500` caused by `IntegrityError` in `ProductBulkRegisterView.post()`; `transaction.atomic()` rolls back `SKU-NEW-900` and preserves existing products unchanged.
+  4. Sanity check: posting two unique new SKUs returns HTTP `201` and inserts both rows.
+- **`BUG-10` (`PaymentGatewayUnavailable` `503` with synthetic secret):**
+  1. Run `python manage.py seed_benchmark`.
+  2. Send `POST http://127.0.0.1:8001/api/orders/<standard_order_id>/charge/` with JSON body `{"simulate_outage": true}`.
+  3. Observe HTTP `503` from DRF's exception handler with detail containing synthetic fake key `api_key=sk_test_fake_0000_not_real` (no real credentials or external payment calls).
+  4. Sanity check: posting `{}` or `{"simulate_outage": false}` returns HTTP `200` with `{"order_id": <id>, "status": "charged"}`.
 
 ### Negative Controls (Must Not Be Captured as Server Failures)
 
@@ -108,7 +175,7 @@ Two proposed cases were adjusted so no legitimate model constraint is weakened:
 1. **`BUG-01` (`ZeroDivisionError`):** `OrderItem.quantity` enforces `MinValueValidator(1)`, so `quantity=0` is invalid. The scenario instead uses a valid empty `Order` (`order-empty-no-discount`, zero items, total quantity `0`).
 2. **`BUG-08` (`MultipleObjectsReturned`):** `Discount.code` enforces `unique=True`, so duplicate discount codes cannot exist. The scenario instead models a common real-world bug: calling `Discount.objects.get(is_active=True)` when two legitimately distinct active discounts (`WELCOME10`, `HOLIDAY15`) exist.
 
-`BUG-09` (`IntegrityError`) keeps `Product.sku` `unique=True` intact; the planned bug triggers when an import path inserts directly via the ORM without running serializer validation.
+`BUG-09` (`IntegrityError`) keeps `Product.sku` `unique=True` intact; the implemented bug triggers when an import path inserts directly via the ORM without running serializer validation.
 
 ## Separating Ground Truth from Observable Evidence
 
