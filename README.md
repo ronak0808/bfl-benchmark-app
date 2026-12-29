@@ -14,6 +14,12 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+Install the local `bfl-sdk` package in editable mode inside this virtual environment:
+
+```bash
+pip install -e ../bfl-sdk
+```
+
 Apply database migrations:
 
 ```bash
@@ -35,6 +41,15 @@ Start the development server on port `8001` (avoiding BFL's default port `8000`)
 ```bash
 python manage.py runserver 8001
 ```
+
+To enable reporting to a running local BFL instance, copy `.env.example` to `.env`, set `BFL_API_KEY` from BFL's `create_project_key` command, load it into your shell, and start the server:
+
+```bash
+set -a && source .env && set +a
+python manage.py runserver 8001
+```
+
+`.env` is Git-ignored and should never be committed. When `BFL_INGEST_URL` or `BFL_API_KEY` is unset (such as during normal `pytest` runs), `bfl-sdk` acts as a safe no-op.
 
 ## Run Tests
 

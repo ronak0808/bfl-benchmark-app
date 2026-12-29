@@ -32,6 +32,9 @@ local_settings.py
 htmlcov/
 coverage.xml
 
+# Generated regression test outputs
+generated_tests/*.py
+
 # macOS metadata files
 .DS_Store
 ._*

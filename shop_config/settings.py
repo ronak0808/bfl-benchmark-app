@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import os
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -51,6 +52,8 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Placed last so process_exception runs first for unhandled view exceptions.
+    'bfl_sdk.django.middleware.BFLCaptureMiddleware',
 ]
 
 ROOT_URLCONF = 'shop_config.urls'
@@ -135,4 +138,15 @@ REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
     ],
+    'EXCEPTION_HANDLER': 'bfl_sdk.django.drf.bfl_exception_handler',
+}
+
+# Backend Failure Lens SDK (reads credentials from environment variables only)
+BFL = {
+    'url': os.getenv('BFL_INGEST_URL', ''),
+    'api_key': os.getenv('BFL_API_KEY', ''),
+    'enabled': os.getenv('BFL_ENABLED', 'true').strip().lower()
+    in {'1', 'true', 'yes', 'on'},
+    'timeout': float(os.getenv('BFL_TIMEOUT_SECONDS', '2.0')),
+    'delivery_mode': os.getenv('BFL_DELIVERY_MODE', 'sync').strip() or 'sync',
 }
