@@ -3,15 +3,15 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from regression_contracts import (
+from bfl_local.approved_store import (
+    ApprovedStoreError,
+    load_approved_contracts_by_key,
+)
+from bfl_local.generator import (
     ContractNotFoundError,
     GeneratedTestValidationError,
     InvalidIncidentMetadataError,
     generate_test_for_incident,
-)
-from regression_contracts.approved_store import (
-    ApprovedStoreError,
-    load_approved_contracts_by_key,
 )
 from regression_contracts.fixtures import BENCHMARK_WORKFLOW_CONFIG
 from regression_contracts.registry import CONTRACT_BY_KEY

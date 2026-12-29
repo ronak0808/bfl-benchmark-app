@@ -3,7 +3,7 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from regression_contracts.analyzer import analyze_django_app, format_analysis_summary
+from bfl_local.analyzer import analyze_django_app, format_analysis_summary
 
 
 class Command(BaseCommand):

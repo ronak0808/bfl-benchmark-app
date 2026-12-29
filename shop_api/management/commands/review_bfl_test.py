@@ -3,26 +3,26 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from regression_contracts.approved_store import (
+from bfl_local.approved_store import (
     ALLOWED_POLICIES,
     ApprovedStoreError,
     DEFAULT_APPROVED_STORE_PATH,
     load_approved_store,
     save_approved_contract,
 )
-from regression_contracts.draft_builder import (
+from bfl_local.draft_builder import (
     InvalidDraftIncidentError,
     build_draft_contract,
     format_draft_summary,
 )
-from regression_contracts.fixtures import BENCHMARK_WORKFLOW_CONFIG, FIXTURE_BUILDERS
-from regression_contracts.generator import GeneratedTestValidationError
-from regression_contracts.review_workflow import (
+from bfl_local.generator import GeneratedTestValidationError
+from bfl_local.review_workflow import (
     assemble_approved_recipe,
     get_applicable_policies,
     parse_json_object_input,
     suggest_contract_id,
 )
+from regression_contracts.fixtures import BENCHMARK_WORKFLOW_CONFIG, FIXTURE_BUILDERS
 
 
 class Command(BaseCommand):

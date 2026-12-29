@@ -7,8 +7,8 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from regression_contracts import registry
-from regression_contracts.analyzer import analyze_django_app
-from regression_contracts.draft_builder import (
+from bfl_local.analyzer import analyze_django_app
+from bfl_local.draft_builder import (
     InvalidDraftIncidentError,
     build_draft_contract,
     compare_draft_with_existing_contracts,
@@ -213,7 +213,7 @@ def test_comparison_evaluates_existing_contracts_honestly(app_analysis):
         (INC_12_BUG_10, 'order-charge-gateway-unavailable-leak'),
     ):
         draft = build_draft_contract(incident, analysis=app_analysis)
-        ev = compare_draft_with_existing_contracts(draft)
+        ev = compare_draft_with_existing_contracts(draft, contracts=registry.CONTRACT_BY_KEY)
         assert ev['has_existing_contract'] is True
         assert ev['contract_id'] == expected_id
         assert ev['fields']['url_name'] == 'discovered'

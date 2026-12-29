@@ -5,21 +5,21 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from regression_contracts import registry
-from regression_contracts.approved_store import (
+from bfl_local.approved_store import (
     ApprovedStoreError,
     load_approved_contracts_by_key,
     load_approved_store,
     save_approved_contract,
     validate_approved_recipe,
 )
-from regression_contracts.fixtures import BENCHMARK_WORKFLOW_CONFIG
-from regression_contracts.draft_builder import build_draft_contract
-from regression_contracts.generator import generate_test_for_incident
-from regression_contracts.review_workflow import (
+from bfl_local.draft_builder import build_draft_contract
+from bfl_local.generator import generate_test_for_incident
+from bfl_local.review_workflow import (
     assemble_approved_recipe,
     get_applicable_policies,
 )
+from regression_contracts import registry
+from regression_contracts.fixtures import BENCHMARK_WORKFLOW_CONFIG
 
 INC_3_BUG_01 = {
     'id': 3,

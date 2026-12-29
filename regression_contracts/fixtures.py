@@ -6,9 +6,10 @@ from django.core.management import call_command
 
 from shop_api.models import Discount, Order, Product
 
-from .models import WorkflowConfig
+from bfl_local.models import WorkflowConfig
+from bfl_local.runtime import disable_bfl_reporting, no_fixture
+
 from .registry import SAFE_MODEL_EXCEPTION_ALLOWLIST
-from .runtime import disable_bfl_reporting, no_fixture
 
 
 def _seed_empty_order():
@@ -106,7 +107,7 @@ BENCHMARK_WORKFLOW_CONFIG = WorkflowConfig(
     fixture_import='from regression_contracts.fixtures import disable_bfl_reporting, run_fixture',
     fixture_fn='run_fixture',
     runtime_import=(
-        'from regression_contracts.runtime import build_synthetic_png_upload, disable_bfl_reporting'
+        'from bfl_local.runtime import build_synthetic_png_upload, disable_bfl_reporting'
     ),
     rollback_import='from regression_contracts.fixtures import verify_product_rollback',
     rollback_fn='verify_product_rollback',

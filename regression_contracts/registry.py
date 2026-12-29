@@ -1,6 +1,6 @@
 """Declarative application-owned regression test contracts."""
 
-from .models import ContractMatch, TestContract, is_allowed_exception_mapping
+from bfl_local.models import ContractMatch, TestContract, is_allowed_exception_mapping
 
 
 CONTRACTS: tuple[TestContract, ...] = (

@@ -3,12 +3,13 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from regression_contracts.draft_builder import (
+from bfl_local.draft_builder import (
     InvalidDraftIncidentError,
     build_draft_contract,
     compare_draft_with_existing_contracts,
     format_draft_summary,
 )
+from regression_contracts.registry import CONTRACT_BY_KEY
 
 
 class Command(BaseCommand):
@@ -51,7 +52,9 @@ class Command(BaseCommand):
             raise CommandError(str(exc)) from exc
 
         if options['compare_existing']:
-            draft['evaluation'] = compare_draft_with_existing_contracts(draft)
+            draft['evaluation'] = compare_draft_with_existing_contracts(
+                draft, contracts=CONTRACT_BY_KEY
+            )
 
         if options['format'] == 'json':
             self.stdout.write(json.dumps(draft, indent=2, sort_keys=True) + '\n')

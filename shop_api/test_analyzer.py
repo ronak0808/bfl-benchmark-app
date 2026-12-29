@@ -6,7 +6,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.urls import include, path
 
-from regression_contracts.analyzer import (
+from bfl_local.analyzer import (
     _analyze_handler_ast,
     _discover_api_exceptions,
     _discover_testing_infra,

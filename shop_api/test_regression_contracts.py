@@ -7,15 +7,14 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from bfl_sdk.django import middleware as bfl_middleware
-from regression_contracts import (
-    CONTRACT_BY_KEY,
-    CONTRACTS,
+from bfl_local.generator import (
     ContractNotFoundError,
     GeneratedTestValidationError,
     InvalidIncidentMetadataError,
     generate_test_for_incident,
     match_contract,
     validate_generated_test_code,
+    verify_contract_url,
 )
 from regression_contracts.fixtures import (
     BENCHMARK_WORKFLOW_CONFIG,
@@ -23,8 +22,7 @@ from regression_contracts.fixtures import (
     disable_bfl_reporting,
     run_fixture,
 )
-from regression_contracts.generator import verify_contract_url
-from regression_contracts.registry import CONTRACT_BY_KEY
+from regression_contracts.registry import CONTRACT_BY_KEY, CONTRACTS
 from shop_api.models import Order, Product
 
 INCIDENT_3_BUG_01 = {
@@ -388,7 +386,7 @@ def test_generate_bfl_test_cli_writes_file_and_rejects_unmatched(tmp_path):
 
 
 def test_query_params_rendering_and_strict_validation():
-    from regression_contracts.generator import _validate_query_params
+    from bfl_local.generator import _validate_query_params
     from regression_contracts.registry import ContractMatch, TestContract
 
     # Valid GET query_params render safely as a Python dict literal.
@@ -452,7 +450,7 @@ def test_query_params_rendering_and_strict_validation():
 
 @pytest.mark.django_db
 def test_seed_multiple_active_discounts_and_expected_list_spec_validation():
-    from regression_contracts.approved_store import (
+    from bfl_local.approved_store import (
         ApprovedStoreError,
         validate_approved_recipe,
     )
@@ -522,7 +520,7 @@ def test_seed_multiple_active_discounts_and_expected_list_spec_validation():
 
 @pytest.mark.django_db
 def test_seed_missing_product_and_model_exception_allowlist_security():
-    from regression_contracts.approved_store import (
+    from bfl_local.approved_store import (
         ApprovedStoreError,
         validate_approved_recipe,
     )

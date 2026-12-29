@@ -14,9 +14,9 @@ The workflow is split into **three separate components**:
 
 1. **BFL Server (`backend-failure-lens`)** — Central incident API, dashboard, AI-assisted investigation, and append-only regression verification history.
 2. **BFL Python SDK (`bfl-sdk`)** — Lightweight, zero-dependency package installed in the host app. Captures unhandled Django exceptions (`BFLCaptureMiddleware`), handled DRF `5xx` errors (`bfl_exception_handler`), or explicit `report()` calls, and provides project-scoped API helpers to fetch minimal incident metadata and submit verification summaries.
-3. **Local Regression-Test Tooling (currently inside this repo under `regression_contracts/` and `shop_api/management/commands/`)** — Runs strictly on the developer's machine. Inspects local code statically, builds reviewable draft recipes, stores approved JSON recipes (`.bfl/approved_contracts.json`), generates validated `pytest` tests, and classifies local `pytest` JUnit XML results.
+3. **Local Regression-Test Tooling (`bfl-local` — separate local package)** — Installed into the host environment (`pip install -e ../bfl-local`). Runs strictly on the developer's machine to analyze local code statically, build reviewable draft recipes, validate approved JSON recipes (`.bfl/approved_contracts.json`), generate validated `pytest` tests, and classify local `pytest` JUnit XML results.
 
-> **Important:** The static analyzer, draft builder, recipe approval workflow, generator, and verifier are **not** currently bundled or installed through `bfl-sdk`. In Milestone 20 Stage 3 they were decoupled from `shop_api` via `WorkflowConfig` so they can be reused with other Django projects, while still residing in this repository.
+> **Important:** `bfl-local` is a separate package from `bfl-sdk` (and is **not** yet published on PyPI). Benchmark-specific fixtures, rollback assertions, allowlisted model exceptions, contract registry, and management-command wrappers remain inside this repository (`regression_contracts/fixtures.py`, `regression_contracts/registry.py`, and `shop_api/management/commands/`) and are injected via `BENCHMARK_WORKFLOW_CONFIG`.
 
 ## How Incidents Move from App to BFL
 
@@ -35,17 +35,18 @@ When `BFL_INGEST_URL` or `BFL_API_KEY` is unset (such as during normal `pytest` 
 4. **Generate (`generate_bfl_test`)** — Emits deterministic, AST-validated `pytest` files for either `reproduce` (pre-fix) or `regression` (post-fix) mode. Supports optional `requires_db` (non-ORM tests need no `@pytest.mark.django_db` or `pytest-django`) and constrained synthetic PNG `multipart_upload` specs.
 5. **Verify (`bfl_verify_incident`)** — Fetches minimal incident metadata from BFL, generates and runs `pytest` locally using structured JUnit XML parsing, and optionally posts only a small verification summary back to BFL (never app source, fixtures, or test code).
 
-Core reusable modules (`models.py`, `runtime.py`, `approved_store.py`, `review_workflow.py`, `generator.py`, `analyzer.py`, `draft_builder.py`) contain zero `shop_api` imports; benchmark-specific fixtures, rollback assertions, allowlisted model exceptions, and fixture error markers are injected via `BENCHMARK_WORKFLOW_CONFIG` in `regression_contracts/fixtures.py`.
+Core reusable modules live exclusively in the independent `bfl-local` package (`bfl_local.models`, `bfl_local.runtime`, `bfl_local.approved_store`, `bfl_local.review_workflow`, `bfl_local.generator`, `bfl_local.verifier`, `bfl_local.analyzer`, `bfl_local.draft_builder`, and `bfl_local.cli`). This repository keeps zero duplicate copies — only benchmark-specific fixtures, rollback assertions, allowlisted model exceptions, and fixture error markers injected via `BENCHMARK_WORKFLOW_CONFIG` in `regression_contracts/fixtures.py`.
 
 ## Setup
 
-Create and activate a Python 3.13 virtual environment, install dependencies, and install the local SDK in editable mode:
+Create and activate a Python 3.13 virtual environment, install dependencies, and install the local SDK and local tooling packages in editable mode:
 
 ```bash
 python3.13 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 pip install -e ../bfl-sdk
+pip install -e ../bfl-local
 ```
 
 Apply migrations and seed predictable benchmark data (idempotent):
@@ -87,7 +88,7 @@ python manage.py makemigrations --check --dry-run
 
 ## Current Limitations
 
-- The local analyzer, draft builder, recipe store, generator, and verifier still live inside this repository and are not yet packaged as a standalone CLI or bundled with `bfl-sdk`.
+- `bfl-local` is currently a local checkout package (`pip install -e ../bfl-local`) and is not yet published on PyPI.
 - Static discovery does not yet inspect method-local serializers, `parser_classes`, broad `try/except` blocks, tests outside Django's `BASE_DIR`, or external service mocking boundaries.
-- Some recipe details (such as expected status codes, response payloads, multipart upload specs, and overriding `response_mode` during approval) still require explicit developer decisions.
+- Some recipe details (such as expected status codes, response payloads, and multipart upload specs) still require explicit developer decisions.
 - Multipart upload generation currently supports only a single synthetic solid-white PNG field.

@@ -13,7 +13,8 @@ A short record of what has been verified for **Backend Failure Lens (BFL)** acro
   - **Reintroduced (bug restored):** Confirms the **exact same** `regression` test file (matching SHA-256 hash) fails again when the bug returns, with structured JUnit XML confirming the expected failure mode.
 - **Automated test suite results:**
   - End of Milestone 19 (pre-decoupling baseline): **119 passed**.
-  - End of Milestone 20 Stage 3 (after decoupling `regression_contracts` from `shop_api` and adding optional `requires_db`, synthetic PNG `multipart_upload`, explicit `PIL.Image.DecompressionBombError` import allowlist, and portability tests): **126 passed** (with all **30 / 30** three-way phases re-verified and matching SHA-256 hashes between `fixed` and `reintroduced`).
+  - End of Milestone 20 Stage 3 (after decoupling `regression_contracts` from `shop_api` and adding optional `requires_db`, synthetic PNG `multipart_upload`, explicit `PIL.Image.DecompressionBombError` import allowlist, and portability tests): **126 passed**.
+  - End of Milestones 21–22 (after extracting reusable tooling into the standalone `bfl-local` `0.1.0` wheel and migrating `bfl-benchmark-app` to consume it): **6 passed** standalone (`bfl-local`), **126 passed** benchmark (`bfl-benchmark-app`), and **30 / 30** three-way phases re-verified with identical `fixed`/`reintroduced` SHA-256 hashes.
 
 ## B. Independent Application Validation (`Ledger AI`)
 
@@ -24,7 +25,7 @@ To test whether the workflow generalizes beyond the benchmark app, BFL was valid
 - **Regression-test generation (Stage 4 — verified by execution):**
   - First tested a suspected `PIL.Image.DecompressionBombError` bug through the real API and found it did **not** reproduce because Django's `ImageField.to_python()` converts it to HTTP `400` (`invalid_image`) before `validate_image()` runs.
   - Selected a genuine, reproducible bug in Ledger AI instead: when `GEMINI_API_KEY` is unset, `services/ledger_extraction.py` raises `ValueError("GEMINI_API_KEY is missing from .env")`, which the view catches and returns as HTTP `422`, leaking internal configuration details to clients.
-  - Using the decoupled Stage 3 core (`DEFAULT_WORKFLOW_CONFIG`, zero `shop_api` imports, no `pytest-django`, no live Gemini calls), the generator emitted a non-database multipart PNG regression test without manually writing its test logic (`SHA-256: cfe00a69f43a...`).
+  - Using the standalone **`bfl-local` `0.1.0` wheel** (`DEFAULT_WORKFLOW_CONFIG`, zero `shop_api` imports, no `bfl-benchmark-app` on `PYTHONPATH`, no `pytest-django`, no live Gemini calls), the `bfl-local` CLI (`analyze` → `draft` → `approve` → `generate`) emitted a non-database multipart PNG regression test without manually writing its test logic (`SHA-256: 37a2e597efe1...`).
   - Running the **exact same generated test file** across three states produced the expected outcomes:
     - **Buggy:** failed (`exit 1`, `assert 422 == 502`)
     - **Fixed** (raising `RuntimeError` so it flows through the view's existing generic HTTP `502` handler): **passed (`exit 0`, `1 passed in 0.18s`)**
@@ -38,5 +39,5 @@ To test whether the workflow generalizes beyond the benchmark app, BFL was valid
 
 - **Developer decisions are still required** for details that cannot be safely guessed from code (expected status codes, response schemas, multipart upload specs, and overriding `response_mode` when a draft builder infers `'exception'` for a view-caught error).
 - **Static analyzer discovery is incomplete** for some Django patterns (method-local serializers, `parser_classes`, broad `try/except` blocks, tests outside `BASE_DIR`, and external service boundaries).
-- **Packaging gap:** The local analyzer, draft builder, approval store, generator, and verifier still live inside `bfl-benchmark-app` rather than an installable package distributed alongside `bfl-sdk`.
+- **Packaging gap (resolved locally):** Reusable tooling now lives in the independent `bfl-local` package (installable from a local wheel or editable checkout). It is **not** yet published to PyPI or bundled with `bfl-sdk`.
 - **Non-ORM test bootstrap:** Running generated tests without `pytest-django` currently requires the host environment to initialize Django (`django.setup()`), and generated tests import `regression_contracts.runtime` on `PYTHONPATH`.
