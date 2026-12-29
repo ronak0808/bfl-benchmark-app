@@ -1,7 +1,8 @@
 """Review and approval helpers turning Stage 3 drafts into validated JSON recipes.
 
-Never hardcodes benchmark contract definitions, never auto-approves recipes, and
-surfaces reusable project-level policies only when directly applicable.
+Never hardcodes benchmark contract definitions, never auto-approves recipes,
+contains zero benchmark-specific imports, and surfaces reusable
+project-level policies only when directly applicable.
 """
 
 from __future__ import annotations
@@ -16,18 +17,21 @@ from .approved_store import (
     recipe_to_test_contract,
     validate_approved_recipe,
 )
-from .fixtures import FIXTURE_BUILDERS
 from .generator import generate_test_for_incident
+from .models import WorkflowConfig, resolve_workflow_config
 
 _SLUG_CLEAN_RE = re.compile(r'[^a-z0-9]+')
 _ALLOWED_DECISION_KEYS = frozenset(
     {
         'contract_id',
         'fixture_key',
+        'requires_db',
         'expected_status',
         'expected_json_template',
+        'expected_list_spec',
         'json_body',
         'query_params',
+        'multipart_upload',
         'uses_transaction',
         'pre_fix_exception_import',
         'pre_fix_exception_name',
@@ -96,6 +100,7 @@ def assemble_approved_recipe(
     *,
     existing_policies: dict[str, str] | None = None,
     use_policies: bool = False,
+    workflow_config: WorkflowConfig | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Combine a matched Stage 3 draft and explicit developer decisions into a recipe.
 
@@ -103,6 +108,8 @@ def assemble_approved_recipe(
     resulting recipe compiles through the existing deterministic generator in
     both ``reproduce`` and ``regression`` modes without writing files.
     """
+    config = resolve_workflow_config(workflow_config)
+
     if not draft.get('match', {}).get('matched'):
         raise ApprovedStoreError('Cannot approve a draft that did not uniquely match an endpoint.')
     if not isinstance(decisions, dict):
@@ -127,15 +134,24 @@ def assemble_approved_recipe(
     provenance['response_mode'] = repro['response_mode']['status']
 
     contract_id = decisions.get('contract_id') or suggest_contract_id(draft)
-    provenance['contract_id'] = 'developer_approved' if 'contract_id' in decisions else 'inferred'
+    provenance['contract_id'] = (
+        'developer_approved' if 'contract_id' in decisions else 'inferred'
+    )
 
-    if 'fixture_key' not in decisions:
+    # Required fixture selection — never silently guessed.
+    fixture_key = decisions.get('fixture_key')
+    if not fixture_key:
         raise ApprovedStoreError(
-            f"Decision 'fixture_key' is required. Allowlisted options: {sorted(FIXTURE_BUILDERS)}."
+            "Decision 'fixture_key' is required. "
+            f'Allowed: {sorted(config.fixture_builders)}'
         )
-    fixture_key = decisions['fixture_key']
+    if fixture_key not in config.fixture_builders:
+        raise ApprovedStoreError(
+            f'Unknown fixture_key {fixture_key!r}. Allowed: {sorted(config.fixture_builders)}'
+        )
     provenance['fixture_key'] = 'developer_approved'
 
+    # Collect explicit policy choices to optionally save.
     policies_to_save: dict[str, str] = {}
     if 'rollback_policy' in decisions:
         rp = decisions['rollback_policy']
@@ -158,7 +174,59 @@ def assemble_approved_recipe(
             raise ApprovedStoreError(f'Invalid db_isolation_policy: {dp!r}.')
         policies_to_save['db_isolation_policy'] = dp
 
-    # Expected status: explicit decision > applicable missing_field_policy > error.
+    # Database requirement.
+    if 'requires_db' in decisions:
+        requires_db = decisions['requires_db']
+        provenance['requires_db'] = 'developer_approved'
+    else:
+        requires_db = True
+
+    # Transaction usage.
+    if 'uses_transaction' in decisions:
+        uses_transaction = decisions['uses_transaction']
+        provenance['uses_transaction'] = 'developer_approved'
+    elif not requires_db:
+        uses_transaction = False
+        provenance['uses_transaction'] = 'inferred'
+    elif applicable.get('db_isolation_policy') == 'transaction_on_atomic_db_error':
+        uses_transaction = bool(repro['uses_transaction']['value'])
+        provenance['uses_transaction'] = 'inferred'
+    else:
+        uses_transaction = bool(repro['pytest_django_db_transaction']['value'])
+        provenance['uses_transaction'] = repro['pytest_django_db_transaction']['status']
+
+    # Query params / request body / multipart upload.
+    if 'query_params' in decisions:
+        query_params = decisions['query_params']
+        provenance['query_params'] = 'developer_approved'
+    else:
+        raw_qp = repro.get('query_params', {}).get('value') or {}
+        query_params = [[str(k), str(v)] for k, v in raw_qp.items()] if isinstance(raw_qp, dict) else []
+        provenance['query_params'] = repro.get('query_params', {}).get('status', 'inferred')
+
+    if 'multipart_upload' in decisions:
+        multipart_upload = decisions['multipart_upload']
+        provenance['multipart_upload'] = 'developer_approved'
+    else:
+        multipart_upload = None
+
+    if 'json_body' in decisions:
+        json_body = decisions['json_body']
+        provenance['json_body'] = 'developer_approved'
+    elif request_method in {'post', 'put', 'patch'} and multipart_upload is None:
+        suggested = (repro.get('request_body', {}).get('value') or {}).get('suggested_body')
+        if isinstance(suggested, dict):
+            json_body = suggested
+            provenance['json_body'] = repro['request_body']['status']
+        else:
+            raise ApprovedStoreError(
+                "Decision 'json_body' is required for write endpoints when no static body was inferred."
+            )
+    else:
+        json_body = None
+        provenance['json_body'] = 'inferred'
+
+    # Expected HTTP status — require decision or explicitly opted-in policy.
     if 'expected_status' in decisions:
         expected_status = decisions['expected_status']
         provenance['expected_status'] = 'developer_approved'
@@ -168,43 +236,21 @@ def assemble_approved_recipe(
     elif 'missing_field_policy' in applicable:
         expected_status = _POLICY_TO_STATUS[applicable['missing_field_policy']]
         provenance['expected_status'] = 'inferred'
+    elif response_mode == 'drf_response' and repro.get('pre_fix_status_code', {}).get('value'):
+        expected_status = int(repro['pre_fix_status_code']['value'])
+        provenance['expected_status'] = repro['pre_fix_status_code']['status']
     else:
-        raise ApprovedStoreError("Decision 'expected_status' is required.")
-
-    # Transaction setting.
-    if 'uses_transaction' in decisions:
-        uses_transaction = decisions['uses_transaction']
-        provenance['uses_transaction'] = 'developer_approved'
-    elif (
-        applicable.get('db_isolation_policy') == 'transaction_on_atomic_db_error'
-        and repro['uses_transaction']['value']
-    ):
-        uses_transaction = True
-        provenance['uses_transaction'] = 'inferred'
-    else:
-        uses_transaction = bool(repro['pytest_django_db_transaction']['value'])
-        provenance['uses_transaction'] = repro['pytest_django_db_transaction']['status']
-
-    # Request body: read-only GET stays discovered None unless explicitly set.
-    if 'json_body' in decisions:
-        json_body = decisions['json_body']
-        provenance['json_body'] = 'developer_approved'
-    elif repro['request_body']['status'] == 'discovered':
-        json_body = repro['request_body']['value']
-        provenance['json_body'] = 'discovered'
-    else:
-        raise ApprovedStoreError("Decision 'json_body' is required for write endpoints.")
-
-    query_params = decisions.get('query_params', [])
-    if 'query_params' in decisions:
-        provenance['query_params'] = 'developer_approved'
-    else:
-        provenance['query_params'] = 'discovered'
+        raise ApprovedStoreError(
+            "Decision 'expected_status' is required before approving this recipe."
+        )
 
     expected_json_template = decisions.get('expected_json_template', None)
     provenance['expected_json_template'] = (
         'developer_approved' if 'expected_json_template' in decisions else 'inferred'
     )
+    expected_list_spec = decisions.get('expected_list_spec', None)
+    if 'expected_list_spec' in decisions:
+        provenance['expected_list_spec'] = 'developer_approved'
 
     if response_mode == 'drf_response':
         pre_fix_import = ''
@@ -217,6 +263,9 @@ def assemble_approved_recipe(
     if 'verify_no_partial_db' in decisions:
         verify_no_partial_db = decisions['verify_no_partial_db']
         provenance['verify_no_partial_db'] = 'developer_approved'
+    elif not requires_db:
+        verify_no_partial_db = False
+        provenance['verify_no_partial_db'] = 'inferred'
     elif (
         decisions.get('rollback_policy') == 'reject_whole_batch'
         or applicable.get('duplicate_record_policy') == 'reject_whole_batch'
@@ -262,7 +311,7 @@ def assemble_approved_recipe(
     else:
         patterns = []
 
-    raw_recipe = {
+    raw_recipe: dict[str, Any] = {
         'contract_id': contract_id,
         'match': {
             'method': inc['method'],
@@ -286,9 +335,15 @@ def assemble_approved_recipe(
         'forbidden_response_patterns': patterns,
         'provenance': provenance,
     }
+    if expected_list_spec is not None:
+        raw_recipe['expected_list_spec'] = expected_list_spec
+    if 'requires_db' in decisions or not requires_db:
+        raw_recipe['requires_db'] = requires_db
+    if multipart_upload is not None:
+        raw_recipe['multipart_upload'] = multipart_upload
 
-    normalized = validate_approved_recipe(raw_recipe)
-    contract = recipe_to_test_contract(normalized)
+    normalized = validate_approved_recipe(raw_recipe, workflow_config=config)
+    contract = recipe_to_test_contract(normalized, workflow_config=config)
     match_key = (
         contract.match.method.upper(),
         contract.match.route.lstrip('/'),
@@ -296,8 +351,18 @@ def assemble_approved_recipe(
     )
     single_map = {match_key: contract}
     # Dry-run both modes through existing AST + URLconf checks (writes zero files).
-    generate_test_for_incident(inc, mode='reproduce', contracts=single_map)
-    generate_test_for_incident(inc, mode='regression', contracts=single_map)
+    generate_test_for_incident(
+        inc,
+        mode='reproduce',
+        contracts=single_map,
+        workflow_config=config,
+    )
+    generate_test_for_incident(
+        inc,
+        mode='regression',
+        contracts=single_map,
+        workflow_config=config,
+    )
     return normalized, policies_to_save
 
 

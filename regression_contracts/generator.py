@@ -1,4 +1,9 @@
-"""Deterministic matcher, code generator, and AST/URL validator for contracts."""
+"""Host-agnostic deterministic matcher, code generator, and AST/URL validator.
+
+Contains zero benchmark-specific imports. Host applications
+supply fixture builders, rollback hooks, context placeholders, and model
+exception allowlists through ``WorkflowConfig``.
+"""
 
 import ast
 from dataclasses import dataclass
@@ -9,8 +14,14 @@ import uuid
 
 from django.urls import URLPattern, URLResolver, get_resolver
 
-from .fixtures import FIXTURE_BUILDERS
-from .registry import CONTRACT_BY_KEY, TestContract
+from .models import (
+    TestContract,
+    WorkflowConfig,
+    is_allowed_exception_mapping,
+    is_safe_explicit_exception_import,
+    resolve_workflow_config,
+    validate_multipart_upload,
+)
 
 SUPPORTED_MODES = frozenset({'reproduce', 'regression'})
 SUPPORTED_RESPONSE_MODES = frozenset({'exception', 'drf_response'})
@@ -22,6 +33,10 @@ _SAFE_IDENT_RE = re.compile(r'[^a-z0-9]+')
 _CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f]+')
 _FORBIDDEN_CALL_NAMES = frozenset({'eval', 'exec', 'compile', '__import__'})
 _FORBIDDEN_ATTR_CALLS = frozenset({('os', 'system'), ('subprocess', 'run'), ('subprocess', 'Popen')})
+_SAFE_EXC_IMPORT_RE = re.compile(
+    r'^from (?:django\.db|django\.core\.exceptions|rest_framework\.exceptions) '
+    r'import ([A-Za-z_][A-Za-z0-9_]*)$'
+)
 
 
 class InvalidIncidentMetadataError(ValueError):
@@ -104,8 +119,12 @@ def match_contract(incident, contracts=None):
     """Deterministically match validated incident metadata to one contract."""
     normalized = validate_incident_metadata(incident)
     key = (normalized['method'], normalized['route'], normalized['exception_type'])
-    contract_map = CONTRACT_BY_KEY if contracts is None else contracts
-    contract = contract_map.get(key)
+    if contracts is None:
+        raise ContractNotFoundError(
+            f"No contract map supplied for {key[0]} {key[1]} ({key[2]}). "
+            'Provide an explicit contracts dictionary.'
+        )
+    contract = contracts.get(key)
     if contract is None:
         raise ContractNotFoundError(
             f"No contract registered for {key[0]} {key[1]} ({key[2]}). "
@@ -148,29 +167,104 @@ def verify_contract_url(contract: TestContract):
         )
 
 
-def _render_expected_json(template: dict[str, Any]) -> str:
+def _validate_query_params(
+    query_params: Any,
+    request_method: str,
+    json_body: dict[str, Any] | None,
+) -> dict[str, str]:
+    """Validate approved query parameters strictly for safe GET rendering."""
+    if not query_params:
+        return {}
+    if request_method != 'get':
+        raise GeneratedTestValidationError(
+            f"query_params are currently supported only for GET requests (got '{request_method}')."
+        )
+    if json_body is not None:
+        raise GeneratedTestValidationError(
+            'GET requests with query_params must not also specify json_body.'
+        )
+    if not isinstance(query_params, (tuple, list)):
+        raise GeneratedTestValidationError(
+            'query_params must be a sequence of (key, value) string pairs.'
+        )
+    normalized: dict[str, str] = {}
+    for entry in query_params:
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            raise GeneratedTestValidationError(
+                'Each query_params entry must be a 2-item (key, value) pair.'
+            )
+        key, value = entry
+        if not isinstance(key, str) or not key.strip() or _CONTROL_CHARS_RE.search(key):
+            raise GeneratedTestValidationError(
+                'Each query_params key must be a non-empty string without control characters.'
+            )
+        if not isinstance(value, str) or _CONTROL_CHARS_RE.search(value):
+            raise GeneratedTestValidationError(
+                'Each query_params value must be a string without control characters.'
+            )
+        if key in normalized:
+            raise GeneratedTestValidationError(
+                f"Duplicate query_params key detected: {key!r}."
+            )
+        normalized[key] = value
+    return normalized
+
+
+def _validate_contract_consistency(
+    contract: TestContract,
+    config: WorkflowConfig,
+) -> None:
+    if not contract.requires_db:
+        if contract.uses_transaction:
+            raise GeneratedTestValidationError(
+                f"Contract '{contract.contract_id}' cannot combine requires_db=False with uses_transaction=True."
+            )
+        if contract.verify_no_partial_db or contract.absent_skus or contract.preserved_sku is not None:
+            raise GeneratedTestValidationError(
+                f"Contract '{contract.contract_id}' cannot combine requires_db=False with DB rollback checks."
+            )
+        if contract.fixture_key != 'no_fixture':
+            raise GeneratedTestValidationError(
+                f"Contract '{contract.contract_id}' with requires_db=False must use fixture_key='no_fixture'."
+            )
+        if contract.pre_fix_exception_import.startswith('from django.db '):
+            raise GeneratedTestValidationError(
+                f"Contract '{contract.contract_id}' with requires_db=False cannot import django.db exceptions."
+            )
+    if contract.verify_no_partial_db and (not config.rollback_import or not config.rollback_fn):
+        raise GeneratedTestValidationError(
+            f"Contract '{contract.contract_id}' requires rollback verification, "
+            'but WorkflowConfig defines no rollback_import/rollback_fn.'
+        )
+
+
+def _render_expected_json(
+    template: dict[str, Any],
+    context_placeholders: dict[str, str] | Any,
+) -> str:
     items = []
     for key, value in template.items():
-        if value == '__CTX_ORDER_ID__':
-            rendered_value = "ctx['order_id']"
+        if isinstance(value, str) and value in context_placeholders:
+            ctx_key = context_placeholders[value]
+            rendered_value = f'ctx[{ctx_key!r}]'
         else:
             rendered_value = repr(value)
         items.append(f'        {key!r}: {rendered_value},')
     return '{\n' + '\n'.join(items) + '\n    }'
 
 
-def _render_test_code(contract: TestContract, incident: dict[str, Any], mode: str) -> str:
+def _render_test_code(
+    contract: TestContract,
+    incident: dict[str, Any],
+    mode: str,
+    config: WorkflowConfig,
+) -> str:
     incident_id = incident['id']
     id_slug = str(incident_id) if incident_id is not None else 'unpersisted'
     contract_slug = _slugify(contract.contract_id, fallback='contract')
     func_name = f'test_{mode}_incident_{id_slug}_{contract_slug}'
-    decorator = (
-        '@pytest.mark.django_db(transaction=True)'
-        if contract.uses_transaction
-        else '@pytest.mark.django_db'
-    )
 
-    imports = []
+    imports: list[str] = []
     if contract.forbidden_response_patterns:
         imports.append('import re')
     imports.append('import pytest')
@@ -181,30 +275,89 @@ def _render_test_code(contract: TestContract, incident: dict[str, Any], mode: st
             'from django.urls import reverse',
             'from rest_framework.test import APIClient',
             '',
-            'from regression_contracts.fixtures import disable_bfl_reporting, run_fixture',
         ]
     )
-    if contract.verify_no_partial_db:
-        imports.append('from shop_api.models import Product')
+
+    if contract.requires_db:
+        imports.append(config.fixture_import)
+        if contract.multipart_upload is not None:
+            imports.append('from regression_contracts.runtime import build_synthetic_png_upload')
+    elif contract.multipart_upload is not None:
+        imports.append(config.runtime_import)
+    else:
+        imports.append('from regression_contracts.runtime import disable_bfl_reporting')
+
+    if contract.verify_no_partial_db and config.rollback_import:
+        imports.append(config.rollback_import)
 
     lines = [
-        '# Generated by bfl-benchmark-app regression contract generator.',
+        f'# {config.generator_comment}',
         f'# Mode: {mode} | Contract: {contract.contract_id}',
         f'# Incident ID: {incident_id if incident_id is not None else "unknown"}',
-        f'# Request ID: {_safe_comment_repr(incident["request_id"] or "not recorded")}',
+        f'# Request ID: {_safe_comment_repr(incident["request_id"] or "none")}',
+        f'# Match: {contract.match.method} {contract.match.route} ({contract.match.exception_type})',
         '',
         *imports,
         '',
-        '',
-        decorator,
-        f'def {func_name}(settings):',
-        '    disable_bfl_reporting(settings)',
-        f'    ctx = run_fixture({contract.fixture_key!r})',
-        '    client = APIClient()',
-        f"    url = reverse({contract.url_name!r}, kwargs=ctx['path_kwargs'])",
     ]
 
-    if contract.json_body is not None:
+    if contract.requires_db:
+        decorator = (
+            '@pytest.mark.django_db(transaction=True)'
+            if contract.uses_transaction
+            else '@pytest.mark.django_db'
+        )
+        lines.extend(
+            [
+                decorator,
+                f'def {func_name}(settings):',
+                '    disable_bfl_reporting(settings)',
+                f'    ctx = {config.fixture_fn}({contract.fixture_key!r})',
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                f'def {func_name}():',
+                '    disable_bfl_reporting()',
+                "    ctx = {'path_kwargs': {}}",
+            ]
+        )
+
+    lines.extend(
+        [
+            f"    url = reverse({contract.url_name!r}, kwargs=ctx['path_kwargs'])",
+            '    client = APIClient()',
+        ]
+    )
+
+    query_param_dict = _validate_query_params(
+        contract.query_params,
+        contract.request_method,
+        contract.json_body,
+    )
+    upload_spec = validate_multipart_upload(
+        contract.multipart_upload,
+        request_method=contract.request_method,
+        json_body=contract.json_body,
+        query_params=contract.query_params,
+        error_cls=GeneratedTestValidationError,
+    )
+
+    if upload_spec is not None:
+        lines.extend(
+            [
+                '    payload = {',
+                f"        {upload_spec['field_name']!r}: build_synthetic_png_upload(",
+                f"            filename={upload_spec['filename']!r},",
+                f"            width={upload_spec['width']},",
+                f"            height={upload_spec['height']},",
+                '        ),',
+                '    }',
+            ]
+        )
+        call_expr = f"client.{contract.request_method}(url, payload, format='multipart')"
+    elif contract.json_body is not None:
         formatted_body = pprint.pformat(contract.json_body, indent=4, width=88, sort_dicts=False)
         indented_body = '\n'.join(
             f'    {line}' if idx > 0 else line
@@ -212,6 +365,16 @@ def _render_test_code(contract: TestContract, incident: dict[str, Any], mode: st
         )
         lines.append(f'    payload = {indented_body}')
         call_expr = f"client.{contract.request_method}(url, payload, format='json')"
+    elif query_param_dict:
+        formatted_params = pprint.pformat(
+            query_param_dict, indent=4, width=88, sort_dicts=False
+        )
+        indented_params = '\n'.join(
+            f'    {line}' if idx > 0 else line
+            for idx, line in enumerate(formatted_params.splitlines())
+        )
+        lines.append(f'    query_params = {indented_params}')
+        call_expr = f'client.{contract.request_method}(url, query_params)'
     else:
         call_expr = f'client.{contract.request_method}(url)'
 
@@ -246,36 +409,50 @@ def _render_test_code(contract: TestContract, incident: dict[str, Any], mode: st
             ]
         )
         if contract.expected_json_template is not None:
-            rendered_json = _render_expected_json(contract.expected_json_template)
+            rendered_json = _render_expected_json(
+                contract.expected_json_template,
+                config.context_placeholders,
+            )
             lines.append(f'    assert response.data == {rendered_json}')
+        elif contract.expected_list_spec is not None:
+            spec = contract.expected_list_spec
+            lines.append('    assert isinstance(response.data, list)')
+            if 'min_length' in spec:
+                lines.append(f"    assert len(response.data) >= {spec['min_length']}")
+            for field_name, expected_val in (spec.get('item_equals') or {}).items():
+                if expected_val is True or expected_val is False or expected_val is None:
+                    lines.append(
+                        f"    assert all(item[{field_name!r}] is {expected_val!r} for item in response.data)"
+                    )
+                else:
+                    lines.append(
+                        f"    assert all(item[{field_name!r}] == {expected_val!r} for item in response.data)"
+                    )
+            if 'values_field' in spec and 'ctx_key' in spec:
+                vf = spec['values_field']
+                ck = spec['ctx_key']
+                lines.append(
+                    f"    assert sorted(item[{vf!r}] for item in response.data) == ctx[{ck!r}]"
+                )
         else:
             lines.append('    assert response.data')
 
-    if contract.verify_no_partial_db:
+    if contract.verify_no_partial_db and config.rollback_fn:
         lines.append('')
-        for sku in contract.absent_skus:
-            lines.append(f'    assert not Product.objects.filter(sku={sku!r}).exists()')
-        lines.append("    assert Product.objects.count() == ctx['before_count']")
-        if contract.preserved_sku:
-            lines.extend(
-                [
-                    "    preserved = Product.objects.values('name', 'unit_price', 'stock_quantity').get(",
-                    f'        sku={contract.preserved_sku!r}',
-                    '    )',
-                    "    assert preserved == ctx['preserved_snapshot']",
-                ]
-            )
+        lines.append(
+            f'    {config.rollback_fn}('
+            f'ctx, absent_skus={contract.absent_skus!r}, '
+            f'preserved_sku={contract.preserved_sku!r})'
+        )
 
     lines.append('')
     return '\n'.join(lines)
 
 
-def _is_django_db_marker(decorator, expect_transaction: bool) -> bool:
+def _is_any_django_db_marker(decorator) -> bool:
     if isinstance(decorator, ast.Attribute):
-        # @pytest.mark.django_db
         return (
-            not expect_transaction
-            and decorator.attr == 'django_db'
+            decorator.attr == 'django_db'
             and isinstance(decorator.value, ast.Attribute)
             and decorator.value.attr == 'mark'
             and isinstance(decorator.value.value, ast.Name)
@@ -283,7 +460,7 @@ def _is_django_db_marker(decorator, expect_transaction: bool) -> bool:
         )
     if isinstance(decorator, ast.Call):
         func = decorator.func
-        is_mark = (
+        return (
             isinstance(func, ast.Attribute)
             and func.attr == 'django_db'
             and isinstance(func.value, ast.Attribute)
@@ -291,7 +468,14 @@ def _is_django_db_marker(decorator, expect_transaction: bool) -> bool:
             and isinstance(func.value.value, ast.Name)
             and func.value.value.id == 'pytest'
         )
-        if not is_mark:
+    return False
+
+
+def _is_django_db_marker(decorator, expect_transaction: bool) -> bool:
+    if isinstance(decorator, ast.Attribute):
+        return not expect_transaction and _is_any_django_db_marker(decorator)
+    if isinstance(decorator, ast.Call):
+        if not _is_any_django_db_marker(decorator):
             return False
         tx_value = False
         for kw in decorator.keywords:
@@ -317,13 +501,24 @@ def validate_generated_test_code(code: str, contract: TestContract, mode: str):
         raise GeneratedTestValidationError('Generated code must define exactly one test function.')
     func = test_funcs[0]
 
-    if not any(
-        _is_django_db_marker(dec, contract.uses_transaction)
-        for dec in func.decorator_list
-    ):
-        raise GeneratedTestValidationError(
-            'Generated test is missing the required @pytest.mark.django_db decorator.'
-        )
+    arg_names = [a.arg for a in func.args.args]
+    if contract.requires_db:
+        if not any(
+            _is_django_db_marker(dec, contract.uses_transaction)
+            for dec in func.decorator_list
+        ):
+            raise GeneratedTestValidationError(
+                'Generated test is missing the required @pytest.mark.django_db decorator.'
+            )
+    else:
+        if any(_is_any_django_db_marker(dec) for dec in func.decorator_list):
+            raise GeneratedTestValidationError(
+                'Non-database generated test must not include @pytest.mark.django_db.'
+            )
+        if 'settings' in arg_names:
+            raise GeneratedTestValidationError(
+                'Non-database generated test must not require the pytest-django settings fixture.'
+            )
 
     has_disable_bfl = False
     has_assert = False
@@ -358,7 +553,7 @@ def validate_generated_test_code(code: str, contract: TestContract, mode: str):
 
     if not has_disable_bfl:
         raise GeneratedTestValidationError(
-            'Generated test must call disable_bfl_reporting(settings).'
+            'Generated test must call disable_bfl_reporting.'
         )
     if contract.response_mode == 'drf_response':
         if not has_assert:
@@ -383,8 +578,12 @@ def generate_test_for_incident(
     incident: dict[str, Any],
     mode: str = 'regression',
     contracts: dict[tuple[str, str, str], TestContract] | None = None,
+    *,
+    workflow_config: WorkflowConfig | None = None,
 ) -> GeneratedTest:
     """Match an incident to a declarative contract and emit a validated pytest file."""
+    config = resolve_workflow_config(workflow_config)
+
     if mode not in SUPPORTED_MODES:
         raise ValueError(f"Mode must be one of {sorted(SUPPORTED_MODES)}.")
 
@@ -393,6 +592,45 @@ def generate_test_for_incident(
         raise GeneratedTestValidationError(
             f"Unsupported response_mode '{contract.response_mode}' on contract '{contract.contract_id}'."
         )
+    _validate_contract_consistency(contract, config)
+
+    # Validate explicit exception import safety on direct TestContract inputs too.
+    if contract.pre_fix_exception_import:
+        imp_stmt = contract.pre_fix_exception_import.strip()
+        exc_name = (contract.pre_fix_exception_name or '').strip()
+        model_exc_ok = is_allowed_exception_mapping(
+            imp_stmt,
+            exc_name,
+            normalized['exception_type'],
+            allowlist=config.model_exception_allowlist,
+        )
+        explicit_exc_ok = is_safe_explicit_exception_import(imp_stmt, exc_name)
+        safe_re_match = _SAFE_EXC_IMPORT_RE.fullmatch(imp_stmt)
+        if not model_exc_ok and not explicit_exc_ok:
+            if not safe_re_match or (exc_name and exc_name != safe_re_match.group(1)):
+                raise GeneratedTestValidationError(
+                    f"Unsafe or disallowed pre_fix_exception_import on contract '{contract.contract_id}'."
+                )
+
+    if mode == 'reproduce' and contract.response_mode == 'exception':
+        expected_exc = (contract.pre_fix_exception_name or '').strip()
+        if not expected_exc:
+            raise GeneratedTestValidationError(
+                f"Contract '{contract.contract_id}' is missing pre_fix_exception_name for reproduce mode."
+            )
+        exact_match = expected_exc == normalized['exception_type']
+        model_match = is_allowed_exception_mapping(
+            contract.pre_fix_exception_import,
+            expected_exc,
+            normalized['exception_type'],
+            allowlist=config.model_exception_allowlist,
+        )
+        if not exact_match and not model_match:
+            raise GeneratedTestValidationError(
+                f"Contract '{contract.contract_id}' expects pre_fix_exception_name "
+                f"'{expected_exc}', which does not match incident exception_type "
+                f"'{normalized['exception_type']}'."
+            )
     if contract.response_mode == 'drf_response':
         if not contract.forbidden_response_patterns:
             raise GeneratedTestValidationError(
@@ -405,13 +643,25 @@ def generate_test_for_incident(
                 raise GeneratedTestValidationError(
                     f"Invalid forbidden_response_pattern on contract '{contract.contract_id}': {exc}"
                 ) from exc
-    if contract.fixture_key not in FIXTURE_BUILDERS:
+    _validate_query_params(
+        contract.query_params,
+        contract.request_method,
+        contract.json_body,
+    )
+    validate_multipart_upload(
+        contract.multipart_upload,
+        request_method=contract.request_method,
+        json_body=contract.json_body,
+        query_params=contract.query_params,
+        error_cls=GeneratedTestValidationError,
+    )
+    if contract.fixture_key not in config.fixture_builders:
         raise GeneratedTestValidationError(
             f"Unknown fixture key '{contract.fixture_key}' on contract '{contract.contract_id}'."
         )
     verify_contract_url(contract)
 
-    code = _render_test_code(contract, normalized, mode)
+    code = _render_test_code(contract, normalized, mode, config)
     validate_generated_test_code(code, contract, mode)
 
     id_slug = str(normalized['id']) if normalized['id'] is not None else 'unpersisted'

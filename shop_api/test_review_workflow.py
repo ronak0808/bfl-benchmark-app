@@ -13,6 +13,7 @@ from regression_contracts.approved_store import (
     save_approved_contract,
     validate_approved_recipe,
 )
+from regression_contracts.fixtures import BENCHMARK_WORKFLOW_CONFIG
 from regression_contracts.draft_builder import build_draft_contract
 from regression_contracts.generator import generate_test_for_incident
 from regression_contracts.review_workflow import (
@@ -131,7 +132,7 @@ def test_full_review_approve_reload_and_generate_for_all_four_bugs(tmp_path, mon
         )
         assert 'Saved approved recipe' in stdout.getvalue()
 
-    reloaded = load_approved_store(store_path)
+    reloaded = load_approved_store(store_path, workflow_config=BENCHMARK_WORKFLOW_CONFIG)
     assert reloaded['schema_version'] == '1.0'
     assert len(reloaded['contracts']) == 4
     assert reloaded['policies'] == {
@@ -148,13 +149,22 @@ def test_full_review_approve_reload_and_generate_for_all_four_bugs(tmp_path, mon
     # Prove generation works purely from approved JSON store with Python registry cleared.
     monkeypatch.setattr(registry, 'CONTRACT_BY_KEY', {})
     monkeypatch.setattr(registry, 'CONTRACTS', ())
-    json_contracts = load_approved_contracts_by_key(store_path, include_registry=False)
+    json_contracts = load_approved_contracts_by_key(
+        store_path,
+        include_registry=False,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+    )
     assert len(json_contracts) == 4
 
     for idx, (incident, _) in enumerate(REVIEW_CASES):
         inc_file = tmp_path / f'inc_{idx}.json'
         for mode in ('reproduce', 'regression'):
-            gen = generate_test_for_incident(incident, mode=mode, contracts=json_contracts)
+            gen = generate_test_for_incident(
+                incident,
+                mode=mode,
+                contracts=json_contracts,
+                workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+            )
             assert 'disable_bfl_reporting(settings)' in gen.code
             assert 'pytest.skip(' not in gen.code
             assert 'sk_test_fake_0000_not_real' not in gen.code
@@ -207,6 +217,7 @@ def test_policies_apply_only_where_directly_applicable():
         {'fixture_key': 'seed_empty_order', 'json_body': {}},
         existing_policies=saved_policies,
         use_policies=True,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
     )
     assert recipe['expected_status'] == 400
     assert recipe['provenance']['expected_status'] == 'inferred'
@@ -241,35 +252,58 @@ def test_rejects_malicious_invalid_duplicate_and_secret_recipes(tmp_path):
     # Malicious import path.
     with pytest.raises(ApprovedStoreError, match='pre_fix_exception_import'):
         validate_approved_recipe(
-            {**base_recipe, 'pre_fix_exception_import': 'import os; os.system("id")'}
+            {**base_recipe, 'pre_fix_exception_import': 'import os; os.system("id")'},
+            workflow_config=BENCHMARK_WORKFLOW_CONFIG,
         )
 
     # Arbitrary fixture key not in allowlist.
     with pytest.raises(ApprovedStoreError, match='fixture_key'):
-        validate_approved_recipe({**base_recipe, 'fixture_key': 'evil_fixture'})
+        validate_approved_recipe(
+            {**base_recipe, 'fixture_key': 'evil_fixture'},
+            workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+        )
 
     # Secret literal embedded in JSON template.
     with pytest.raises(ApprovedStoreError, match='Secret-like'):
         validate_approved_recipe(
-            {**base_recipe, 'expected_json_template': {'token': 'sk_test_leak_123456789'}}
+            {**base_recipe, 'expected_json_template': {'token': 'sk_test_leak_123456789'}},
+            workflow_config=BENCHMARK_WORKFLOW_CONFIG,
         )
 
     # Unexpected executable field.
     with pytest.raises(ApprovedStoreError, match='Unexpected'):
-        validate_approved_recipe({**base_recipe, 'code': 'eval("1")'})
+        validate_approved_recipe(
+            {**base_recipe, 'code': 'eval("1")'},
+            workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+        )
 
     # Duplicate prevention & explicit replace.
     store_path = tmp_path / 'approved.json'
-    save_approved_contract(base_recipe, path=store_path)
+    save_approved_contract(
+        base_recipe,
+        path=store_path,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+    )
     with pytest.raises(ApprovedStoreError, match='already approved'):
-        save_approved_contract(base_recipe, path=store_path)
+        save_approved_contract(
+            base_recipe,
+            path=store_path,
+            workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+        )
     res = save_approved_contract(
         {**base_recipe, 'expected_status': 400},
         path=store_path,
         allow_replace=True,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
     )
     assert res['replaced'] is True
-    assert load_approved_store(store_path)['contracts'][0]['expected_status'] == 400
+    assert (
+        load_approved_store(
+            store_path,
+            workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+        )['contracts'][0]['expected_status']
+        == 400
+    )
 
     # Duplicate JSON keys rejected on load.
     dup_path = tmp_path / 'dup.json'
@@ -306,8 +340,13 @@ def test_preview_only_and_interactive_cancellation_leave_store_unchanged(
     existing_recipe, _ = assemble_approved_recipe(
         build_draft_contract(INC_4_BUG_02),
         {'fixture_key': 'seed_empty_order', 'expected_status': 400, 'json_body': {}},
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
     )
-    save_approved_contract(existing_recipe, path=store_path)
+    save_approved_contract(
+        existing_recipe,
+        path=store_path,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+    )
     original_bytes = store_path.read_bytes()
 
     # Non-interactive without --approve is preview-only.

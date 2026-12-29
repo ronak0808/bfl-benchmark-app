@@ -1,35 +1,6 @@
 """Declarative application-owned regression test contracts."""
 
-from dataclasses import dataclass
-from typing import Any
-
-
-@dataclass(frozen=True)
-class ContractMatch:
-    method: str
-    route: str  # Canonical Django route template: no leading slash, trailing slash kept.
-    exception_type: str
-
-
-@dataclass(frozen=True)
-class TestContract:
-    contract_id: str
-    match: ContractMatch
-    url_name: str
-    fixture_key: str
-    uses_transaction: bool
-    request_method: str
-    query_params: tuple[tuple[str, str], ...]
-    json_body: dict[str, Any] | None
-    pre_fix_exception_import: str
-    pre_fix_exception_name: str
-    expected_status: int
-    expected_json_template: dict[str, Any] | None
-    verify_no_partial_db: bool
-    absent_skus: tuple[str, ...]
-    preserved_sku: str | None
-    response_mode: str = 'exception'
-    forbidden_response_patterns: tuple[str, ...] = ()
+from .models import ContractMatch, TestContract, is_allowed_exception_mapping
 
 
 CONTRACTS: tuple[TestContract, ...] = (
@@ -145,3 +116,23 @@ CONTRACT_BY_KEY: dict[tuple[str, str, str], TestContract] = {
     (c.match.method.upper(), c.match.route.lstrip('/'), c.match.exception_type): c
     for c in CONTRACTS
 }
+
+# Narrow, explicit allowlist mapping approved Django model-specific exceptions
+# (import_stmt, qualified_exception_name) to BFL's stored short exception_type.
+SAFE_MODEL_EXCEPTION_ALLOWLIST: dict[tuple[str, str], str] = {
+    ('from shop_api.models import Product', 'Product.DoesNotExist'): 'DoesNotExist',
+}
+
+
+def is_allowed_model_exception(
+    import_stmt: str,
+    exc_name: str,
+    incident_exc_type: str,
+) -> bool:
+    """Return True only for an explicitly allowlisted model exception mapping."""
+    return is_allowed_exception_mapping(
+        import_stmt,
+        exc_name,
+        incident_exc_type,
+        allowlist=SAFE_MODEL_EXCEPTION_ALLOWLIST,
+    )

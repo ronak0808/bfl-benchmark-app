@@ -13,6 +13,8 @@ from regression_contracts.approved_store import (
     ApprovedStoreError,
     load_approved_contracts_by_key,
 )
+from regression_contracts.fixtures import BENCHMARK_WORKFLOW_CONFIG
+from regression_contracts.registry import CONTRACT_BY_KEY
 
 
 class Command(BaseCommand):
@@ -51,18 +53,25 @@ class Command(BaseCommand):
         except (OSError, ValueError) as exc:
             raise CommandError(f'Unable to read valid JSON from {json_path}.') from exc
 
-        contracts = None
         if options['approved_store']:
             try:
-                contracts = load_approved_contracts_by_key(options['approved_store'])
+                contracts = load_approved_contracts_by_key(
+                    options['approved_store'],
+                    include_registry=True,
+                    base_contracts=CONTRACT_BY_KEY,
+                    workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+                )
             except ApprovedStoreError as exc:
                 raise CommandError(str(exc)) from exc
+        else:
+            contracts = CONTRACT_BY_KEY
 
         try:
             generated = generate_test_for_incident(
                 incident,
                 mode=options['mode'],
                 contracts=contracts,
+                workflow_config=BENCHMARK_WORKFLOW_CONFIG,
             )
         except (
             InvalidIncidentMetadataError,

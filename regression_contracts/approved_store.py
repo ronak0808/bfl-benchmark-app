@@ -2,7 +2,8 @@
 
 Uses atomic writes, strict allowlist validation, duplicate-key rejection, and
 explicit provenance tracking (discovered / inferred / developer_approved).
-Never executes code from JSON and never stores secrets.
+Never executes code from JSON, never stores secrets, and contains zero
+benchmark-specific imports.
 """
 
 from __future__ import annotations
@@ -12,11 +13,18 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any
+from typing import Any, Mapping
 
 from .analyzer import redact_secret_text
-from .fixtures import FIXTURE_BUILDERS
-from .registry import CONTRACT_BY_KEY, ContractMatch, TestContract
+from .models import (
+    ContractMatch,
+    TestContract,
+    WorkflowConfig,
+    is_allowed_exception_mapping,
+    is_safe_explicit_exception_import,
+    resolve_workflow_config,
+    validate_multipart_upload,
+)
 
 APPROVED_SCHEMA_VERSION = '1.0'
 DEFAULT_APPROVED_STORE_PATH = Path('.bfl/approved_contracts.json')
@@ -26,7 +34,7 @@ _METHOD_RE = re.compile(r'^[A-Z]+$')
 _EXC_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 _SAFE_EXC_IMPORT_RE = re.compile(
     r'^from (?:django\.db|django\.core\.exceptions|rest_framework\.exceptions) '
-    r'import [A-Za-z_][A-Za-z0-9_]*$'
+    r'import ([A-Za-z_][A-Za-z0-9_]*)$'
 )
 _CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f]+')
 
@@ -42,10 +50,12 @@ _ALLOWED_CONTRACT_KEYS = frozenset(
         'match',
         'url_name',
         'fixture_key',
+        'requires_db',
         'uses_transaction',
         'request_method',
         'query_params',
         'json_body',
+        'multipart_upload',
         'pre_fix_exception_import',
         'pre_fix_exception_name',
         'expected_status',
@@ -55,9 +65,14 @@ _ALLOWED_CONTRACT_KEYS = frozenset(
         'preserved_sku',
         'response_mode',
         'forbidden_response_patterns',
+        'expected_list_spec',
         'provenance',
     }
 )
+_ALLOWED_LIST_SPEC_KEYS = frozenset(
+    {'min_length', 'item_equals', 'values_field', 'ctx_key'}
+)
+_SIMPLE_FIELD_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 ALLOWED_POLICIES: dict[str, frozenset[str]] = {
     'duplicate_record_policy': frozenset({'reject_whole_batch', 'skip_duplicates', 'upsert'}),
     'missing_field_policy': frozenset({'return_400', 'return_422'}),
@@ -134,8 +149,14 @@ def validate_policies(policies: Any) -> dict[str, str]:
     return validated
 
 
-def validate_approved_recipe(recipe: Any) -> dict[str, Any]:
+def validate_approved_recipe(
+    recipe: Any,
+    *,
+    workflow_config: WorkflowConfig | None = None,
+) -> dict[str, Any]:
     """Strictly validate one approved JSON recipe and return its normalized dict."""
+    config = resolve_workflow_config(workflow_config)
+
     if not isinstance(recipe, dict):
         raise ApprovedStoreError('Approved recipe must be a JSON object.')
     unknown = set(recipe.keys()) - _ALLOWED_CONTRACT_KEYS
@@ -167,11 +188,12 @@ def validate_approved_recipe(recipe: Any) -> dict[str, Any]:
 
     url_name = _require_str(recipe.get('url_name'), 'url_name').strip()
     fixture_key = _require_str(recipe.get('fixture_key'), 'fixture_key').strip()
-    if fixture_key not in FIXTURE_BUILDERS:
+    if fixture_key not in config.fixture_builders:
         raise ApprovedStoreError(
-            f"Unknown fixture_key {fixture_key!r}; must be in allowlisted FIXTURE_BUILDERS."
+            f"Unknown fixture_key {fixture_key!r}; must be in configured fixture_builders."
         )
 
+    requires_db = _require_bool(recipe.get('requires_db', True), 'requires_db')
     uses_transaction = _require_bool(recipe.get('uses_transaction', False), 'uses_transaction')
     request_method = _require_str(recipe.get('request_method'), 'request_method').strip().lower()
     if request_method not in _SUPPORTED_REQUEST_METHODS:
@@ -194,24 +216,51 @@ def validate_approved_recipe(recipe: Any) -> dict[str, Any]:
     if json_body is not None and not isinstance(json_body, dict):
         raise ApprovedStoreError('json_body must be a JSON object or null.')
 
+    multipart_upload = validate_multipart_upload(
+        recipe.get('multipart_upload'),
+        request_method=request_method,
+        json_body=json_body,
+        query_params=query_params,
+        error_cls=ApprovedStoreError,
+    )
+
     pre_fix_import = _require_str(
         recipe.get('pre_fix_exception_import', ''),
         'pre_fix_exception_import',
         allow_empty=True,
     ).strip()
-    if pre_fix_import and not _SAFE_EXC_IMPORT_RE.fullmatch(pre_fix_import):
-        raise ApprovedStoreError(
-            'pre_fix_exception_import must be empty or import from django.db, '
-            'django.core.exceptions, or rest_framework.exceptions.'
-        )
-
     pre_fix_name = _require_str(
         recipe.get('pre_fix_exception_name', ''),
         'pre_fix_exception_name',
         allow_empty=True,
     ).strip()
-    if pre_fix_name and not _EXC_NAME_RE.fullmatch(pre_fix_name):
-        raise ApprovedStoreError('pre_fix_exception_name must be a valid identifier.')
+
+    allowlisted_model_exc = is_allowed_exception_mapping(
+        pre_fix_import,
+        pre_fix_name,
+        exception_type,
+        allowlist=config.model_exception_allowlist,
+    )
+    allowlisted_explicit_exc = is_safe_explicit_exception_import(
+        pre_fix_import,
+        pre_fix_name,
+    )
+    if not allowlisted_model_exc and not allowlisted_explicit_exc:
+        if pre_fix_import:
+            imp_match = _SAFE_EXC_IMPORT_RE.fullmatch(pre_fix_import)
+            if not imp_match:
+                raise ApprovedStoreError(
+                    'pre_fix_exception_import must be empty, import from django.db, '
+                    'django.core.exceptions, or rest_framework.exceptions, or match an '
+                    'explicitly allowlisted exception.'
+                )
+            if pre_fix_name and pre_fix_name != imp_match.group(1):
+                raise ApprovedStoreError(
+                    'pre_fix_exception_name must match the symbol imported by '
+                    'pre_fix_exception_import.'
+                )
+        if pre_fix_name and not _EXC_NAME_RE.fullmatch(pre_fix_name):
+            raise ApprovedStoreError('pre_fix_exception_name must be a valid identifier.')
 
     expected_status = _require_int(recipe.get('expected_status'), 'expected_status')
     expected_json = recipe.get('expected_json_template')
@@ -235,6 +284,29 @@ def validate_approved_recipe(recipe: Any) -> dict[str, Any]:
     else:
         preserved_sku = None
 
+    # Consistency validation for non-database recipes.
+    if not requires_db:
+        if uses_transaction:
+            raise ApprovedStoreError(
+                'requires_db=false cannot be combined with uses_transaction=true.'
+            )
+        if verify_no_partial_db or absent_skus or preserved_sku is not None:
+            raise ApprovedStoreError(
+                'requires_db=false cannot be combined with DB rollback assertions.'
+            )
+        if fixture_key != 'no_fixture':
+            raise ApprovedStoreError(
+                "requires_db=false requires fixture_key='no_fixture'."
+            )
+        if pre_fix_import.startswith('from django.db '):
+            raise ApprovedStoreError(
+                'requires_db=false cannot be combined with django.db exceptions.'
+            )
+        if allowlisted_model_exc:
+            raise ApprovedStoreError(
+                'requires_db=false cannot be combined with a Django model exception.'
+            )
+
     response_mode = _require_str(recipe.get('response_mode', 'exception'), 'response_mode').strip()
     if response_mode not in _SUPPORTED_RESPONSE_MODES:
         raise ApprovedStoreError(
@@ -257,6 +329,65 @@ def validate_approved_recipe(recipe: Any) -> dict[str, Any]:
             'drf_response recipes must include at least one forbidden_response_patterns entry.'
         )
 
+    raw_list_spec = recipe.get('expected_list_spec')
+    expected_list_spec: dict[str, Any] | None = None
+    if raw_list_spec is not None:
+        if expected_json is not None:
+            raise ApprovedStoreError(
+                'expected_list_spec cannot be combined with expected_json_template.'
+            )
+        if not isinstance(raw_list_spec, dict):
+            raise ApprovedStoreError('expected_list_spec must be a JSON object or null.')
+        unknown_ls = set(raw_list_spec.keys()) - _ALLOWED_LIST_SPEC_KEYS
+        if unknown_ls:
+            raise ApprovedStoreError(
+                f'Unexpected expected_list_spec field(s): {sorted(unknown_ls)}.'
+            )
+        spec: dict[str, Any] = {}
+        if 'min_length' in raw_list_spec:
+            spec['min_length'] = _require_int(
+                raw_list_spec['min_length'],
+                'expected_list_spec.min_length',
+                minimum=1,
+                maximum=10_000,
+            )
+        if 'item_equals' in raw_list_spec:
+            raw_eq = raw_list_spec['item_equals']
+            if not isinstance(raw_eq, dict) or not raw_eq:
+                raise ApprovedStoreError(
+                    'expected_list_spec.item_equals must be a non-empty JSON object.'
+                )
+            validated_eq: dict[str, Any] = {}
+            for ek, ev in raw_eq.items():
+                if not isinstance(ek, str) or not _SIMPLE_FIELD_RE.fullmatch(ek):
+                    raise ApprovedStoreError(
+                        f'Invalid field name in expected_list_spec.item_equals: {ek!r}.'
+                    )
+                if ev is not None and not isinstance(ev, (bool, int, str)):
+                    raise ApprovedStoreError(
+                        'expected_list_spec.item_equals values must be bool, int, str, or null.'
+                    )
+                validated_eq[ek] = ev
+            spec['item_equals'] = dict(sorted(validated_eq.items()))
+        has_vf = 'values_field' in raw_list_spec
+        has_ck = 'ctx_key' in raw_list_spec
+        if has_vf != has_ck:
+            raise ApprovedStoreError(
+                'expected_list_spec.values_field and ctx_key must be provided together.'
+            )
+        if has_vf:
+            vf = _require_str(raw_list_spec['values_field'], 'expected_list_spec.values_field')
+            ck = _require_str(raw_list_spec['ctx_key'], 'expected_list_spec.ctx_key')
+            if not _SIMPLE_FIELD_RE.fullmatch(vf) or not _SIMPLE_FIELD_RE.fullmatch(ck):
+                raise ApprovedStoreError(
+                    'expected_list_spec.values_field and ctx_key must be valid identifiers.'
+                )
+            spec['values_field'] = vf
+            spec['ctx_key'] = ck
+        if not spec:
+            raise ApprovedStoreError('expected_list_spec must specify at least one assertion.')
+        expected_list_spec = spec
+
     raw_prov = recipe.get('provenance', {})
     if not isinstance(raw_prov, dict):
         raise ApprovedStoreError('provenance must be a JSON object.')
@@ -268,7 +399,7 @@ def validate_approved_recipe(recipe: Any) -> dict[str, Any]:
             )
         provenance[pk] = pv
 
-    normalized = {
+    normalized: dict[str, Any] = {
         'contract_id': contract_id,
         'match': {
             'method': method,
@@ -292,6 +423,12 @@ def validate_approved_recipe(recipe: Any) -> dict[str, Any]:
         'forbidden_response_patterns': list(raw_patterns),
         'provenance': dict(sorted(provenance.items())),
     }
+    if expected_list_spec is not None:
+        normalized['expected_list_spec'] = expected_list_spec
+    if 'requires_db' in recipe or not requires_db:
+        normalized['requires_db'] = requires_db
+    if multipart_upload is not None:
+        normalized['multipart_upload'] = multipart_upload
 
     # Reject secret-like literals in all non-regex fields.
     secret_check_copy = {
@@ -301,9 +438,13 @@ def validate_approved_recipe(recipe: Any) -> dict[str, Any]:
     return normalized
 
 
-def recipe_to_test_contract(recipe: dict[str, Any]) -> TestContract:
+def recipe_to_test_contract(
+    recipe: dict[str, Any],
+    *,
+    workflow_config: WorkflowConfig | None = None,
+) -> TestContract:
     """Convert a validated approved JSON recipe into a frozen TestContract."""
-    norm = validate_approved_recipe(recipe)
+    norm = validate_approved_recipe(recipe, workflow_config=workflow_config)
     m = norm['match']
     return TestContract(
         contract_id=norm['contract_id'],
@@ -327,6 +468,9 @@ def recipe_to_test_contract(recipe: dict[str, Any]) -> TestContract:
         preserved_sku=norm['preserved_sku'],
         response_mode=norm['response_mode'],
         forbidden_response_patterns=tuple(norm['forbidden_response_patterns']),
+        expected_list_spec=norm.get('expected_list_spec'),
+        requires_db=norm.get('requires_db', True),
+        multipart_upload=norm.get('multipart_upload'),
     )
 
 
@@ -338,20 +482,21 @@ def _empty_store() -> dict[str, Any]:
     }
 
 
-def load_approved_store(path: str | Path = DEFAULT_APPROVED_STORE_PATH) -> dict[str, Any]:
+def load_approved_store(
+    path: str | Path = DEFAULT_APPROVED_STORE_PATH,
+    *,
+    workflow_config: WorkflowConfig | None = None,
+) -> dict[str, Any]:
     """Load and strictly validate an approved recipes store file."""
     store_path = Path(path)
     if not store_path.exists():
         return _empty_store()
-    if not store_path.is_file():
-        raise ApprovedStoreError(f'Approved store path is not a file: {store_path}')
-
     try:
         raw_text = store_path.read_text(encoding='utf-8')
         data = json.loads(raw_text, object_pairs_hook=_reject_duplicate_json_keys)
     except ApprovedStoreError:
         raise
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         raise ApprovedStoreError(f'Unable to parse approved store JSON: {exc}') from exc
 
     if not isinstance(data, dict):
@@ -374,7 +519,7 @@ def load_approved_store(path: str | Path = DEFAULT_APPROVED_STORE_PATH) -> dict[
     seen_ids: set[str] = set()
     seen_keys: set[tuple[str, str, str]] = set()
     for item in raw_contracts:
-        norm = validate_approved_recipe(item)
+        norm = validate_approved_recipe(item, workflow_config=workflow_config)
         cid = norm['contract_id']
         m = norm['match']
         match_key = (m['method'], m['route'], m['exception_type'])
@@ -421,11 +566,12 @@ def save_approved_contract(
     path: str | Path = DEFAULT_APPROVED_STORE_PATH,
     policies: dict[str, str] | None = None,
     allow_replace: bool = False,
+    workflow_config: WorkflowConfig | None = None,
 ) -> dict[str, Any]:
     """Validate and atomically persist an approved recipe while preserving others."""
     store_path = Path(path)
-    store = load_approved_store(store_path)
-    norm = validate_approved_recipe(recipe)
+    store = load_approved_store(store_path, workflow_config=workflow_config)
+    norm = validate_approved_recipe(recipe, workflow_config=workflow_config)
     m = norm['match']
     new_key = (m['method'], m['route'], m['exception_type'])
 
@@ -464,15 +610,21 @@ def save_approved_contract(
 def load_approved_contracts_by_key(
     path: str | Path = DEFAULT_APPROVED_STORE_PATH,
     *,
-    include_registry: bool = True,
+    include_registry: bool = False,
+    base_contracts: Mapping[tuple[str, str, str], TestContract] | None = None,
+    workflow_config: WorkflowConfig | None = None,
 ) -> dict[tuple[str, str, str], TestContract]:
-    """Load approved JSON recipes as TestContract map, optionally merged with registry."""
-    store = load_approved_store(path)
+    """Load approved JSON recipes as TestContract map, optionally merged with base_contracts."""
+    if include_registry and base_contracts is None:
+        raise ApprovedStoreError(
+            'base_contracts must be supplied explicitly when include_registry=True.'
+        )
+    store = load_approved_store(path, workflow_config=workflow_config)
     contracts: dict[tuple[str, str, str], TestContract] = (
-        dict(CONTRACT_BY_KEY) if include_registry else {}
+        dict(base_contracts) if include_registry and base_contracts is not None else {}
     )
     for recipe in store['contracts']:
-        contract = recipe_to_test_contract(recipe)
+        contract = recipe_to_test_contract(recipe, workflow_config=workflow_config)
         key = (
             contract.match.method.upper(),
             contract.match.route.lstrip('/'),

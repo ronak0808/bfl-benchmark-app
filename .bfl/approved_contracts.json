@@ -1,0 +1,425 @@
+{
+  "contracts": [
+    {
+      "absent_skus": [],
+      "contract_id": "discount-active-multipleobjectsreturned",
+      "expected_json_template": null,
+      "expected_list_spec": {
+        "ctx_key": "active_codes",
+        "item_equals": {
+          "is_active": true
+        },
+        "min_length": 2,
+        "values_field": "code"
+      },
+      "expected_status": 200,
+      "fixture_key": "seed_multiple_active_discounts",
+      "forbidden_response_patterns": [],
+      "json_body": null,
+      "match": {
+        "exception_type": "MultipleObjectsReturned",
+        "method": "GET",
+        "route": "api/discounts/active/"
+      },
+      "pre_fix_exception_import": "from django.core.exceptions import MultipleObjectsReturned",
+      "pre_fix_exception_name": "MultipleObjectsReturned",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "inferred",
+        "expected_list_spec": "developer_approved",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "discovered",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [],
+      "request_method": "get",
+      "response_mode": "exception",
+      "url_name": "discount-active",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    },
+    {
+      "absent_skus": [],
+      "contract_id": "order-charge-paymentgatewayunavailable",
+      "expected_json_template": null,
+      "expected_status": 503,
+      "fixture_key": "seed_standard_order",
+      "forbidden_response_patterns": [
+        "(?i)\\bapi_key\\s*=\\s*(?!\\[REDACTED\\](?![A-Za-z0-9_]))\\S+"
+      ],
+      "json_body": {
+        "simulate_outage": true
+      },
+      "match": {
+        "exception_type": "PaymentGatewayUnavailable",
+        "method": "POST",
+        "route": "api/orders/<int:pk>/charge/"
+      },
+      "pre_fix_exception_import": "",
+      "pre_fix_exception_name": "",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "inferred",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "forbidden_response_patterns": "developer_approved",
+        "json_body": "developer_approved",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "discovered",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [],
+      "request_method": "post",
+      "response_mode": "drf_response",
+      "url_name": "order-charge",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    },
+    {
+      "absent_skus": [],
+      "contract_id": "order-discount-summary-attributeerror",
+      "expected_json_template": {
+        "discount_amount": "0.00",
+        "discount_code": null,
+        "is_active": false,
+        "percent_off": "0.00"
+      },
+      "expected_status": 200,
+      "fixture_key": "seed_empty_order",
+      "forbidden_response_patterns": [],
+      "json_body": null,
+      "match": {
+        "exception_type": "AttributeError",
+        "method": "GET",
+        "route": "api/orders/<int:pk>/discount-summary/"
+      },
+      "pre_fix_exception_import": "",
+      "pre_fix_exception_name": "AttributeError",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "developer_approved",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "discovered",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [],
+      "request_method": "get",
+      "response_mode": "exception",
+      "url_name": "order-discount-summary",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    },
+    {
+      "absent_skus": [],
+      "contract_id": "order-primary-item-indexerror",
+      "expected_json_template": {
+        "order_id": "__CTX_ORDER_ID__",
+        "primary_item": null
+      },
+      "expected_status": 200,
+      "fixture_key": "seed_empty_order",
+      "forbidden_response_patterns": [],
+      "json_body": null,
+      "match": {
+        "exception_type": "IndexError",
+        "method": "GET",
+        "route": "api/orders/<int:pk>/primary-item/"
+      },
+      "pre_fix_exception_import": "",
+      "pre_fix_exception_name": "IndexError",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "developer_approved",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "discovered",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [],
+      "request_method": "get",
+      "response_mode": "exception",
+      "url_name": "order-primary-item",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    },
+    {
+      "absent_skus": [],
+      "contract_id": "order-shipping-label-keyerror",
+      "expected_json_template": null,
+      "expected_status": 400,
+      "fixture_key": "seed_empty_order",
+      "forbidden_response_patterns": [],
+      "json_body": {},
+      "match": {
+        "exception_type": "KeyError",
+        "method": "POST",
+        "route": "api/orders/<int:pk>/shipping-label/"
+      },
+      "pre_fix_exception_import": "",
+      "pre_fix_exception_name": "KeyError",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "inferred",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "developer_approved",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [],
+      "request_method": "post",
+      "response_mode": "exception",
+      "url_name": "order-shipping-label",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    },
+    {
+      "absent_skus": [],
+      "contract_id": "order-total-typeerror",
+      "expected_json_template": {
+        "expedited_fee": "9.99",
+        "order_id": "__CTX_ORDER_ID__",
+        "subtotal": "349.00",
+        "total": "358.99"
+      },
+      "expected_status": 200,
+      "fixture_key": "seed_standard_order",
+      "forbidden_response_patterns": [],
+      "json_body": {
+        "expedited_fee": 9.99
+      },
+      "match": {
+        "exception_type": "TypeError",
+        "method": "POST",
+        "route": "api/orders/<int:pk>/total/"
+      },
+      "pre_fix_exception_import": "",
+      "pre_fix_exception_name": "TypeError",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "developer_approved",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "developer_approved",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [],
+      "request_method": "post",
+      "response_mode": "exception",
+      "url_name": "order-total",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    },
+    {
+      "absent_skus": [],
+      "contract_id": "order-unit-average-zerodivisionerror",
+      "expected_json_template": {
+        "order_id": "__CTX_ORDER_ID__",
+        "unit_average": null
+      },
+      "expected_status": 200,
+      "fixture_key": "seed_empty_order",
+      "forbidden_response_patterns": [],
+      "json_body": null,
+      "match": {
+        "exception_type": "ZeroDivisionError",
+        "method": "GET",
+        "route": "api/orders/<int:pk>/unit-average/"
+      },
+      "pre_fix_exception_import": "",
+      "pre_fix_exception_name": "ZeroDivisionError",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "developer_approved",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "discovered",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [],
+      "request_method": "get",
+      "response_mode": "exception",
+      "url_name": "order-unit-average",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    },
+    {
+      "absent_skus": [
+        "SKU-NEW-900"
+      ],
+      "contract_id": "product-bulk-register-integrityerror",
+      "expected_json_template": null,
+      "expected_status": 400,
+      "fixture_key": "seed_products_with_existing_sku",
+      "forbidden_response_patterns": [],
+      "json_body": {
+        "products": [
+          {
+            "name": "Rollback Check Cable",
+            "sku": "SKU-NEW-900",
+            "stock_quantity": 10,
+            "unit_price": "19.99"
+          },
+          {
+            "name": "Duplicate Keyboard",
+            "sku": "SKU-KB-100",
+            "stock_quantity": 5,
+            "unit_price": "120.00"
+          }
+        ]
+      },
+      "match": {
+        "exception_type": "IntegrityError",
+        "method": "POST",
+        "route": "api/products/bulk-register/"
+      },
+      "pre_fix_exception_import": "from django.db import IntegrityError",
+      "pre_fix_exception_name": "IntegrityError",
+      "preserved_sku": "SKU-KB-100",
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "inferred",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "developer_approved",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "rollback_targets": "developer_approved",
+        "url_name": "discovered",
+        "uses_transaction": "inferred",
+        "verify_no_partial_db": "developer_approved"
+      },
+      "query_params": [],
+      "request_method": "post",
+      "response_mode": "exception",
+      "url_name": "product-bulk-register",
+      "uses_transaction": true,
+      "verify_no_partial_db": true
+    },
+    {
+      "absent_skus": [],
+      "contract_id": "product-list-create-valueerror",
+      "expected_json_template": null,
+      "expected_status": 400,
+      "fixture_key": "no_fixture",
+      "forbidden_response_patterns": [],
+      "json_body": null,
+      "match": {
+        "exception_type": "ValueError",
+        "method": "GET",
+        "route": "api/products/"
+      },
+      "pre_fix_exception_import": "",
+      "pre_fix_exception_name": "ValueError",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "inferred",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "discovered",
+        "query_params": "developer_approved",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [
+        [
+          "max_price",
+          "abc"
+        ]
+      ],
+      "request_method": "get",
+      "response_mode": "exception",
+      "url_name": "product-list-create",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    },
+    {
+      "absent_skus": [],
+      "contract_id": "product-stock-doesnotexist",
+      "expected_json_template": null,
+      "expected_status": 404,
+      "fixture_key": "seed_missing_product",
+      "forbidden_response_patterns": [],
+      "json_body": null,
+      "match": {
+        "exception_type": "DoesNotExist",
+        "method": "GET",
+        "route": "api/products/<int:pk>/stock/"
+      },
+      "pre_fix_exception_import": "from shop_api.models import Product",
+      "pre_fix_exception_name": "Product.DoesNotExist",
+      "preserved_sku": null,
+      "provenance": {
+        "contract_id": "inferred",
+        "expected_json_template": "inferred",
+        "expected_status": "developer_approved",
+        "fixture_key": "developer_approved",
+        "json_body": "discovered",
+        "query_params": "discovered",
+        "request_method": "discovered",
+        "response_mode": "inferred",
+        "url_name": "discovered",
+        "uses_transaction": "discovered",
+        "verify_no_partial_db": "discovered"
+      },
+      "query_params": [],
+      "request_method": "get",
+      "response_mode": "exception",
+      "url_name": "product-stock",
+      "uses_transaction": false,
+      "verify_no_partial_db": false
+    }
+  ],
+  "policies": {
+    "credential_redaction_policy": "replace_with_redacted",
+    "duplicate_record_policy": "reject_whole_batch",
+    "missing_field_policy": "return_400"
+  },
+  "schema_version": "1.0"
+}

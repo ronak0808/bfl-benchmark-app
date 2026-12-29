@@ -15,7 +15,7 @@ from regression_contracts.draft_builder import (
     build_draft_contract,
     format_draft_summary,
 )
-from regression_contracts.fixtures import FIXTURE_BUILDERS
+from regression_contracts.fixtures import BENCHMARK_WORKFLOW_CONFIG, FIXTURE_BUILDERS
 from regression_contracts.generator import GeneratedTestValidationError
 from regression_contracts.review_workflow import (
     assemble_approved_recipe,
@@ -142,7 +142,10 @@ class Command(BaseCommand):
 
         store_path = Path(options['store'])
         try:
-            store = load_approved_store(store_path)
+            store = load_approved_store(
+                store_path,
+                workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+            )
             draft = build_draft_contract(incident)
         except (ApprovedStoreError, InvalidDraftIncidentError) as exc:
             raise CommandError(str(exc)) from exc
@@ -186,6 +189,7 @@ class Command(BaseCommand):
                 decisions,
                 existing_policies=store['policies'],
                 use_policies=options['use_policies'],
+                workflow_config=BENCHMARK_WORKFLOW_CONFIG,
             )
         except (ApprovedStoreError, GeneratedTestValidationError, ValueError) as exc:
             raise CommandError(str(exc)) from exc
@@ -203,6 +207,7 @@ class Command(BaseCommand):
                 path=store_path,
                 policies=policies_to_save if save_policies else None,
                 allow_replace=options['replace'],
+                workflow_config=BENCHMARK_WORKFLOW_CONFIG,
             )
         except ApprovedStoreError as exc:
             raise CommandError(str(exc)) from exc

@@ -18,11 +18,13 @@ from regression_contracts import (
     validate_generated_test_code,
 )
 from regression_contracts.fixtures import (
+    BENCHMARK_WORKFLOW_CONFIG,
     FIXTURE_BUILDERS,
     disable_bfl_reporting,
     run_fixture,
 )
 from regression_contracts.generator import verify_contract_url
+from regression_contracts.registry import CONTRACT_BY_KEY
 from shop_api.models import Order, Product
 
 INCIDENT_3_BUG_01 = {
@@ -103,7 +105,7 @@ def test_seed_empty_order_rejects_present_address_metadata(monkeypatch):
 
 
 def test_matching_normalizes_leading_slash_and_method_case():
-    c1, n1 = match_contract(INCIDENT_3_BUG_01)
+    c1, n1 = match_contract(INCIDENT_3_BUG_01, contracts=CONTRACT_BY_KEY)
     assert c1.contract_id == 'order-unit-average-zero-div'
     assert n1['route'] == 'api/orders/<int:pk>/unit-average/'
 
@@ -112,11 +114,12 @@ def test_matching_normalizes_leading_slash_and_method_case():
             **INCIDENT_3_BUG_01,
             'method': 'get',
             'route': '/api/orders/<int:pk>/unit-average/',
-        }
+        },
+        contracts=CONTRACT_BY_KEY,
     )
     assert c1_slash == c1
 
-    c9, _ = match_contract(INCIDENT_11_BUG_09)
+    c9, _ = match_contract(INCIDENT_11_BUG_09, contracts=CONTRACT_BY_KEY)
     assert c9.contract_id == 'product-bulk-register-duplicate-sku'
 
     c2, _ = match_contract(
@@ -124,7 +127,8 @@ def test_matching_normalizes_leading_slash_and_method_case():
             **INCIDENT_4_BUG_02,
             'method': 'post',
             'route': '/api/orders/<int:pk>/shipping-label/',
-        }
+        },
+        contracts=CONTRACT_BY_KEY,
     )
     assert c2.contract_id == 'order-shipping-label-missing-address'
     assert c2.fixture_key == 'seed_empty_order'
@@ -132,7 +136,7 @@ def test_matching_normalizes_leading_slash_and_method_case():
     assert c2.uses_transaction is False
     assert c2.response_mode == 'exception'
 
-    c10, _ = match_contract(INCIDENT_12_BUG_10)
+    c10, _ = match_contract(INCIDENT_12_BUG_10, contracts=CONTRACT_BY_KEY)
     assert c10.contract_id == 'order-charge-gateway-unavailable-leak'
     assert c10.fixture_key == 'seed_standard_order'
     assert c10.json_body == {'simulate_outage': True}
@@ -145,7 +149,10 @@ def test_matching_normalizes_leading_slash_and_method_case():
     assert c9.forbidden_response_patterns == ()
 
     with pytest.raises(ContractNotFoundError):
-        match_contract({**INCIDENT_12_BUG_10, 'exception_type': 'APIException'})
+        match_contract(
+            {**INCIDENT_12_BUG_10, 'exception_type': 'APIException'},
+            contracts=CONTRACT_BY_KEY,
+        )
 
 
 def test_unmatched_and_invalid_incidents_are_rejected():
@@ -156,7 +163,8 @@ def test_unmatched_and_invalid_incidents_are_rejected():
                 'method': 'GET',
                 'route': 'api/unknown/',
                 'exception_type': 'RuntimeError',
-            }
+            },
+            contracts=CONTRACT_BY_KEY,
         )
 
     for bad_input in (
@@ -167,7 +175,7 @@ def test_unmatched_and_invalid_incidents_are_rejected():
         {**INCIDENT_3_BUG_01, 'request_id': 'bad-uuid'},
     ):
         with pytest.raises(InvalidIncidentMetadataError):
-            match_contract(bad_input)
+            match_contract(bad_input, contracts=CONTRACT_BY_KEY)
 
 
 @pytest.mark.parametrize(
@@ -176,7 +184,12 @@ def test_unmatched_and_invalid_incidents_are_rejected():
 )
 @pytest.mark.parametrize('mode', ['reproduce', 'regression'])
 def test_generate_test_for_real_incidents_passes_validation(incident, mode):
-    generated = generate_test_for_incident(incident, mode=mode)
+    generated = generate_test_for_incident(
+        incident,
+        mode=mode,
+        contracts=CONTRACT_BY_KEY,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+    )
     assert generated.filename.endswith(f'_{mode}.py')
     assert 'pytest.skip(' not in generated.code
     assert 'disable_bfl_reporting(settings)' in generated.code
@@ -187,11 +200,16 @@ def test_generate_test_for_real_incidents_passes_validation(incident, mode):
 
 
 def test_bug_10_generation_never_embeds_credentials_and_uses_response_mode():
-    bug_10, _ = match_contract(INCIDENT_12_BUG_10)
+    bug_10, _ = match_contract(INCIDENT_12_BUG_10, contracts=CONTRACT_BY_KEY)
     assert 'sk_test_fake' not in repr(bug_10)
     pattern = bug_10.forbidden_response_patterns[0]
 
-    repro = generate_test_for_incident(INCIDENT_12_BUG_10, mode='reproduce')
+    repro = generate_test_for_incident(
+        INCIDENT_12_BUG_10,
+        mode='reproduce',
+        contracts=CONTRACT_BY_KEY,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+    )
     assert 'pytest.raises' not in repro.code
     assert 'assert response.status_code == 503' in repro.code
     assert 'assert response.data' in repro.code
@@ -199,7 +217,12 @@ def test_bug_10_generation_never_embeds_credentials_and_uses_response_mode():
     assert 'sk_test_fake' not in repro.code
     assert 'Retry-After' not in repro.code
 
-    reg = generate_test_for_incident(INCIDENT_12_BUG_10, mode='regression')
+    reg = generate_test_for_incident(
+        INCIDENT_12_BUG_10,
+        mode='regression',
+        contracts=CONTRACT_BY_KEY,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+    )
     assert 'pytest.raises' not in reg.code
     assert 'assert response.status_code == 503' in reg.code
     assert 'assert response.data' in reg.code
@@ -231,7 +254,12 @@ def test_generator_ignores_untrusted_extra_fields():
         'stack_trace': 'evil_frame',
         'request_body': {'password': 'secret'},
     }
-    generated = generate_test_for_incident(dirty, mode='regression')
+    generated = generate_test_for_incident(
+        dirty,
+        mode='regression',
+        contracts=CONTRACT_BY_KEY,
+        workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+    )
     assert 'pwned' not in generated.code
     assert 'secret' not in generated.code
     assert 'evil_frame' not in generated.code
@@ -274,7 +302,7 @@ def test_ast_validator_rejects_unsafe_or_incomplete_code():
     with pytest.raises(GeneratedTestValidationError, match='Forbidden call'):
         validate_generated_test_code(with_eval, bug_09, 'regression')
 
-    bug_10, _ = match_contract(INCIDENT_12_BUG_10)
+    bug_10, _ = match_contract(INCIDENT_12_BUG_10, contracts=CONTRACT_BY_KEY)
     missing_pattern = (
         'import pytest\n'
         '@pytest.mark.django_db\n'
@@ -357,3 +385,235 @@ def test_generate_bfl_test_cli_writes_file_and_rejects_unmatched(tmp_path):
             '--out-dir',
             str(out_dir),
         )
+
+
+def test_query_params_rendering_and_strict_validation():
+    from regression_contracts.generator import _validate_query_params
+    from regression_contracts.registry import ContractMatch, TestContract
+
+    # Valid GET query_params render safely as a Python dict literal.
+    assert _validate_query_params((('max_price', 'abc'),), 'get', None) == {
+        'max_price': 'abc'
+    }
+    bug_04_contract = TestContract(
+        contract_id='product-list-create-valueerror',
+        match=ContractMatch(
+            method='GET',
+            route='api/products/',
+            exception_type='ValueError',
+        ),
+        url_name='product-list-create',
+        fixture_key='no_fixture',
+        uses_transaction=False,
+        request_method='get',
+        query_params=(('max_price', 'abc'),),
+        json_body=None,
+        pre_fix_exception_import='',
+        pre_fix_exception_name='ValueError',
+        expected_status=400,
+        expected_json_template=None,
+        verify_no_partial_db=False,
+        absent_skus=(),
+        preserved_sku=None,
+    )
+    inc_6 = {
+        'id': 6,
+        'request_id': '5c1928e3-ff9f-45a9-877c-5cedda8638b0',
+        'method': 'GET',
+        'route': 'api/products/',
+        'exception_type': 'ValueError',
+    }
+    key = ('GET', 'api/products/', 'ValueError')
+    repro = generate_test_for_incident(inc_6, mode='reproduce', contracts={key: bug_04_contract})
+    reg = generate_test_for_incident(inc_6, mode='regression', contracts={key: bug_04_contract})
+    assert "query_params = {'max_price': 'abc'}" in repro.code
+    assert 'client.get(url, query_params)' in repro.code
+    assert 'with pytest.raises(ValueError):' in repro.code
+    assert "query_params = {'max_price': 'abc'}" in reg.code
+    assert 'client.get(url, query_params)' in reg.code
+    assert 'assert response.status_code == 400' in reg.code
+    assert 'assert response.data' in reg.code
+
+    # Malformed / unsupported query_params must raise instead of being silently ignored.
+    for bad_params, method, body in (
+        ((('a', '1'),), 'post', None),
+        ((('a', '1'),), 'get', {'x': 1}),
+        ('not-a-sequence', 'get', None),
+        ((('only_one',),), 'get', None),
+        ((('', 'abc'),), 'get', None),
+        ((('a\nb', '1'),), 'get', None),
+        ((('a', '1\x002'),), 'get', None),
+        ((('a', 123),), 'get', None),
+        ((('a', '1'), ('a', '2')), 'get', None),
+    ):
+        with pytest.raises(GeneratedTestValidationError):
+            _validate_query_params(bad_params, method, body)
+
+
+@pytest.mark.django_db
+def test_seed_multiple_active_discounts_and_expected_list_spec_validation():
+    from regression_contracts.approved_store import (
+        ApprovedStoreError,
+        validate_approved_recipe,
+    )
+
+    ctx = run_fixture('seed_multiple_active_discounts')
+    assert ctx['path_kwargs'] == {}
+    assert len(ctx['active_codes']) >= 2
+    assert 'HOLIDAY15' in ctx['active_codes']
+    assert 'WELCOME10' in ctx['active_codes']
+    assert 'EXPIRED20' not in ctx['active_codes']
+
+    base = {
+        'contract_id': 'discount-active-multipleobjectsreturned',
+        'match': {
+            'method': 'GET',
+            'route': 'api/discounts/active/',
+            'exception_type': 'MultipleObjectsReturned',
+        },
+        'url_name': 'discount-active',
+        'fixture_key': 'seed_multiple_active_discounts',
+        'uses_transaction': False,
+        'request_method': 'get',
+        'query_params': [],
+        'json_body': None,
+        'pre_fix_exception_import': 'from django.core.exceptions import MultipleObjectsReturned',
+        'pre_fix_exception_name': 'MultipleObjectsReturned',
+        'expected_status': 200,
+        'expected_json_template': None,
+        'verify_no_partial_db': False,
+        'absent_skus': [],
+        'preserved_sku': None,
+        'response_mode': 'exception',
+        'forbidden_response_patterns': [],
+        'expected_list_spec': {
+            'min_length': 2,
+            'item_equals': {'is_active': True},
+            'values_field': 'code',
+            'ctx_key': 'active_codes',
+        },
+        'provenance': {},
+    }
+    validated = validate_approved_recipe(base, workflow_config=BENCHMARK_WORKFLOW_CONFIG)
+    assert validated['expected_list_spec']['min_length'] == 2
+
+    # Reject unsafe / malformed expected_list_spec payloads.
+    for bad_spec in (
+        {},
+        {'unknown': 1},
+        {'min_length': 0},
+        {'item_equals': {'bad-name': True}},
+        {'item_equals': {'is_active': ['not-primitive']}},
+        {'values_field': 'code'},
+        {'values_field': 'code; os.system(1)', 'ctx_key': 'active_codes'},
+    ):
+        with pytest.raises(ApprovedStoreError):
+            validate_approved_recipe(
+                {**base, 'expected_list_spec': bad_spec},
+                workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+            )
+
+    with pytest.raises(ApprovedStoreError, match='cannot be combined'):
+        validate_approved_recipe(
+            {**base, 'expected_json_template': {'ok': True}},
+            workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+        )
+
+
+@pytest.mark.django_db
+def test_seed_missing_product_and_model_exception_allowlist_security():
+    from regression_contracts.approved_store import (
+        ApprovedStoreError,
+        validate_approved_recipe,
+    )
+    from shop_api.management.commands.bfl_verify_incident import classify_pytest_outcome
+
+    ctx = run_fixture('seed_missing_product')
+    assert ctx['path_kwargs'] == {'pk': 999999}
+    assert not Product.objects.filter(pk=999999).exists()
+
+    base = {
+        'contract_id': 'product-stock-doesnotexist',
+        'match': {
+            'method': 'GET',
+            'route': 'api/products/<int:pk>/stock/',
+            'exception_type': 'DoesNotExist',
+        },
+        'url_name': 'product-stock',
+        'fixture_key': 'seed_missing_product',
+        'uses_transaction': False,
+        'request_method': 'get',
+        'query_params': [],
+        'json_body': None,
+        'pre_fix_exception_import': 'from shop_api.models import Product',
+        'pre_fix_exception_name': 'Product.DoesNotExist',
+        'expected_status': 404,
+        'expected_json_template': None,
+        'verify_no_partial_db': False,
+        'absent_skus': [],
+        'preserved_sku': None,
+        'response_mode': 'exception',
+        'forbidden_response_patterns': [],
+        'provenance': {},
+    }
+    assert (
+        validate_approved_recipe(base, workflow_config=BENCHMARK_WORKFLOW_CONFIG)[
+            'pre_fix_exception_name'
+        ]
+        == 'Product.DoesNotExist'
+    )
+
+    # Reject arbitrary model imports, dotted exception paths, and unknown models.
+    for bad_import, bad_name in (
+        ('from shop_api.models import Order', 'Order.DoesNotExist'),
+        ('from other_app.models import Secret', 'Secret.DoesNotExist'),
+        ('from shop_api.models import FakeModel', 'FakeModel.DoesNotExist'),
+        ('from shop_api.models import Product', 'Product.MultipleObjectsReturned'),
+        ('from shop_api.models import Product', 'os.path.join'),
+        ('from django.core.exceptions import MultipleObjectsReturned', 'Product.DoesNotExist'),
+        ('import os; os.system("id")', 'DoesNotExist'),
+    ):
+        with pytest.raises(ApprovedStoreError):
+            validate_approved_recipe(
+                {
+                    **base,
+                    'pre_fix_exception_import': bad_import,
+                    'pre_fix_exception_name': bad_name,
+                },
+                workflow_config=BENCHMARK_WORKFLOW_CONFIG,
+            )
+
+    # Qualified JUnit XML match must reject Order.DoesNotExist when Product.DoesNotExist is expected.
+    wrong_model_xml = (
+        '<testsuites><testsuite><testcase name="t">'
+        '<failure message="shop_api.models.Order.DoesNotExist: Order matching query does not exist.">body</failure>'
+        '</testcase></testsuite></testsuites>'
+    )
+    res_wrong, cat_wrong, _ = classify_pytest_outcome(
+        'reintroduced',
+        1,
+        'wrong',
+        generator_mode='regression',
+        response_mode='exception',
+        expected_exception='Product.DoesNotExist',
+        junit_xml=wrong_model_xml,
+    )
+    assert res_wrong == 'failed'
+    assert cat_wrong == 'unexpected_exception'
+
+    right_model_xml = (
+        '<testsuites><testsuite><testcase name="t">'
+        '<failure message="shop_api.models.Product.DoesNotExist: Product matching query does not exist.">body</failure>'
+        '</testcase></testsuite></testsuites>'
+    )
+    res_right, cat_right, _ = classify_pytest_outcome(
+        'reintroduced',
+        1,
+        'right',
+        generator_mode='regression',
+        response_mode='exception',
+        expected_exception='Product.DoesNotExist',
+        junit_xml=right_model_xml,
+    )
+    assert res_right == 'passed'
+    assert cat_right == 'original_bug'
